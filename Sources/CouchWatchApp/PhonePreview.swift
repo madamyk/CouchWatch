@@ -114,11 +114,11 @@ private struct PhoneWebView: NSViewRepresentable {
                       "watch":running ? "latest" : "", "now":now, "until":start + Double(length),
                       "last":running ? now : 0, "lastDetection":running && tracking ? now - 2 : 0,
                       "canTrack":true, "tracking":tracking, "interval":interval.rawValue,
-                      "canExtend":length < 21600, "fresh":running, "live":live ? "sample" : "",
+                      "canExtend":running && !startedFromPhone && length < 21600, "fresh":running, "live":live ? "sample" : "",
                       "fallback":true, "audio":false, "observation":running ? observation : "Camera off",
                       "visitIndicator":running && tracking ? "checking" : "",
                       "sessions":sessions, "visits":Array(visits.reversed()),
-                      "soundEnabled":barks || whimpers, "soundListening":running && (barks || whimpers), "remoteWatch":startedFromPhone]
+                      "soundEnabled":barks || whimpers, "soundListening":running && (barks || whimpers), "remoteWatch":running && startedFromPhone]
         data["paused"] = pausedAt != nil
         data["version"] = AppVersion.label
         data["barks"] = barks
@@ -165,10 +165,9 @@ private struct PhoneWebView: NSViewRepresentable {
                 tracking = true
             } else { return Response(400) }
         case "/pause":
-            guard startedFromPhone, running else { return Response(409) }
+            guard running else { return Response(409) }
             running = false
             live = false
-            startedFromPhone = false
             pausedAt = Date().timeIntervalSince1970
         case "/disarm", "/standby/end":
             running = false
@@ -185,10 +184,10 @@ private struct PhoneWebView: NSViewRepresentable {
                 self.pausedAt = nil
             } else {
                 length = Int(Date().timeIntervalSince1970 - start) + 3600
+                startedFromPhone = true
             }
             stopped = nil
             running = true
-            startedFromPhone = true
         case "/extend": length += 1800
         case "/live": live = true; return .json(["id":"sample"])
         case "/end": live = false

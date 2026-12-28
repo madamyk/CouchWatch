@@ -61,10 +61,6 @@ extension Monitor: RemoteWatch {}
     weak var monitor: RemoteWatch?
     private var startController: Monitor? { monitor as? Monitor }
 
-    private func revokeRemoteStart() {
-        guard let controller = startController, controller.standby?.pairing != nil || controller.remoteWatch else { return }
-        controller.stop()
-    }
     private let makeView: (() -> LiveCapture)?
     @Published var liveSoundEnabled: Bool {
         didSet {
@@ -431,7 +427,7 @@ extension Monitor: RemoteWatch {}
     }
 
     func stopAccess() {
-        revokeRemoteStart()
+        startController?.revokeRemoteStart()
         setupTask?.cancel()
         setupTask = nil
         starting = false
@@ -507,7 +503,7 @@ extension Monitor: RemoteWatch {}
         if path == "/pair" {
             let response = access?.pair(request) ?? Response(403)
             if response.status == 204, let pairing = access?.pairing {
-                revokeRemoteStart()
+                startController?.revokeRemoteStart()
                 savePairing(pairing)
                 clearContact()
                 endLive()

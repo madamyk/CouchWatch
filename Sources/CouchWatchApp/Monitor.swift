@@ -395,16 +395,17 @@ struct PhoneObservation {
     private let camera: CameraSource
     let remote: Remote
     struct Standby {
-        // A nil pairing is a paused local watch. It never grants remote start.
-        let pairing: UUID?
+        // Only this browser can start or resume. A nil pairing allows Mac resume only.
+        var pairing: UUID?
         let limit: WatchTimer
         let cameraKey: String
         let areas: [WatchArea]
         let token = UUID().uuidString
     }
     @Published private(set) var standby: Standby?
-    private var activeGrant: Standby?
-    var remoteWatch: Bool { activeGrant?.pairing != nil }
+    // Resuming a Mac-started session from the phone doesn't change its origin.
+    private var remoteStartPairing: UUID?
+    var remoteWatch: Bool { phase == .armed && remoteStartPairing != nil }
     var paused: Bool { session?.paused == true }
     var startingApprovedWatch: Bool { standby != nil && phase == .preparing }
     var standbyEnd: Date? {
@@ -495,6 +496,7 @@ struct PhoneObservation {
                             cameraKey: key, areas: WatchArea.valid(areas) ? areas : [.couch])
         stopAt = nil
         stop()
+        remoteStartPairing = pairing
         standby = grant
         timer = grant.limit
         countdown = grant.limit.remaining()
@@ -521,7 +523,20 @@ struct PhoneObservation {
     func resumeOnMac() {
         guard paused, phase == .idle, canPrepare, let grant = standby else { return }
         guard grant.limit.remaining() > 0 else { stop(); return }
+        if remoteStartPairing == nil { standby?.pairing = nil }
         beginPreparation()
+    }
+
+    func revokeRemoteStart() {
+        if remoteStartPairing != nil { stop(); return }
+        // Revoke a phone resume without ending a locally started session.
+        guard let grant = standby, grant.pairing != nil else { return }
+        if startingApprovedWatch {
+            releaseCamera()
+            timer = grant.limit
+            countdown = grant.limit.remaining()
+        }
+        standby?.pairing = nil
     }
 
     func startFromPhone() -> Bool {
@@ -736,10 +751,9 @@ struct PhoneObservation {
             }
         } catch { self.error = error.localizedDescription; return }
         if limit == nil { savePreparedAreas() }
-        activeGrant = standby
         standby = nil
         if resuming { diagnostic(.camera, "Watch resumed") }
-        else if remoteWatch { diagnostic(.camera, "Watch started from paired iPhone") }
+        else if remoteStartPairing != nil { diagnostic(.camera, "Watch started from paired iPhone") }
         session = watch
         if let index = allSessions.firstIndex(where: { $0.id == watch.id }) {
             allSessions[index] = watch
@@ -773,8 +787,8 @@ struct PhoneObservation {
         tick()
     }
     @discardableResult func pauseFromPhone() -> Bool {
-        guard let pairing = activeGrant?.pairing, pairing == remote.access?.pairing?.id,
-              !remote.reconnecting else { return false }
+        guard !remote.reconnecting, let pairing = remote.access?.pairing?.id,
+              remoteStartPairing == nil || remoteStartPairing == pairing else { return false }
         return pause()
     }
 
@@ -782,10 +796,10 @@ struct PhoneObservation {
         guard phase == .armed, let timer, timer.remaining() > 0, let key,
               let layout = session?.areas else { return false }
         let now = Date()
-        // Preserve the original deadline and approval. Reissue control tokens on each transition.
-        let grant = Standby(pairing: activeGrant?.pairing, limit: timer, cameraKey: key, areas: layout)
+        // Bind resume to the current pairing and keep the session's existing deadline.
+        let grant = Standby(pairing: remoteStartPairing ?? remote.access?.pairing?.id,
+                            limit: timer, cameraKey: key, areas: layout)
         releaseCamera()
-        activeGrant = nil
         standby = grant
         countdown = timer.remaining()
         session?.pause(at: now)
@@ -831,7 +845,7 @@ struct PhoneObservation {
             savePreparedAreas()
         }
         standby = nil
-        activeGrant = nil
+        remoteStartPairing = nil
         diagnostic(.camera, stalled ? "Camera stalled" : "Camera stopped")
         releaseCamera()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }

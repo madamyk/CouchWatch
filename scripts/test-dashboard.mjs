@@ -44,7 +44,7 @@ async function fetch(path, options) {
     return Response.json(state);
   }
   if (path === '/pause') {
-    Object.assign(state,{watch:'',remoteWatch:false,standby:'resume',paused:true,soundListening:false});
+    Object.assign(state,{watch:'',remoteWatch:false,standby:'resume',standbyUntil:state.until,paused:true,soundListening:false,live:''});
     return new Response(null,{status:204});
   }
   if (path.startsWith('/standby/')) {
@@ -152,6 +152,7 @@ delete state.visitIndicator;
 assert.match($('until').textContent, /^Camera on until /);
 assert.match($('last').textContent, /^Last frame /);
 assert.equal($('disarm').textContent, 'Stop camera');
+assert.equal($('pause').hidden, false);
 assert.equal(document.documentElement.style['--accent'], '#FD90BC');
 assert.equal($('trackingRow').hidden, false);
 assert.equal($('tracking').checked, false);
@@ -374,6 +375,28 @@ assert.equal($('dashboard').hidden, false);
 assert.equal($('connection').className, 'connected');
 assert.equal(location.hash, '');
 console.log('QR pairing and old bookmark refresh passed.');
+
+Object.assign(state, {watch:'from-mac', remoteWatch:false, tracking:true, canExtend:true});
+await events.pageshow();
+assert.equal($('controls').hidden, false);
+assert.equal($('extend').hidden, false);
+assert.equal($('pause').hidden, false);
+assert.equal($('pause').disabled, false);
+const macCalls = calls.length;
+await $('pause').onclick();
+assert.equal($('pause').hidden, true);
+assert.equal($('extend').hidden, true);
+assert.match($('until').textContent, /^Session ends at /);
+assert.equal($('arm').hidden, false);
+assert.equal($('arm').textContent, 'Resume monitoring');
+await $('arm').onclick();
+assert.deepEqual(calls.slice(macCalls), ['/pause','/status','/standby/start','/status']);
+Object.assign(state, {watch:'mac-resumed', standby:null, paused:false, startingWatch:false});
+await events.pageshow();
+assert.equal($('pause').hidden, false);
+assert.equal($('extend').hidden, false);
+assert.equal($('arm').hidden, true);
+console.log('Phone pause and resume for a Mac-started watch passed.');
 
 Object.assign(state, {watch:'', standby:null, paused:true, tracking:true, soundEnabled:true});
 await events.pageshow();

@@ -64,13 +64,12 @@ final class AccessTests: XCTestCase {
         headers["X-Tracking"] = "15"
         XCTAssertEqual(remote.respond(request("POST", "/tracking", headers)).status, 204)
         XCTAssertEqual(camera.schedule.interval, .fifteen)
-        XCTAssertTrue(monitor.pause())
+        XCTAssertEqual(remote.respond(request("POST", "/pause", headers)).status, 204)
         XCTAssertFalse(monitor.pause())
         XCTAssertEqual(sounds.stops, 1)
         XCTAssertNil(camera.receive)
-        XCTAssertNil(try status()["standby"])
+        XCTAssertNotNil(try status()["standby"])
         XCTAssertTrue(monitor.paused)
-        XCTAssertFalse(monitor.startFromPhone())
         XCTAssertEqual(sound("barks", "off"), 409)
         monitor.resumeOnMac()
         monitor.resumeOnMac()
@@ -83,7 +82,7 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(status()["until"] as? Double), deadline, accuracy: 1.1)
         XCTAssertFalse(monitor.remoteWatch)
         XCTAssertFalse(monitor.canExtend)
-        XCTAssertFalse(monitor.pauseFromPhone())
+        XCTAssertEqual(remote.respond(request("POST", "/pause", headers)).status, 409, "Old watch token")
         XCTAssertEqual(sounds.starts, 2)
         XCTAssertEqual(sound("barks", "off"), 409)
         headers["X-Watch"] = monitor.watchID
@@ -98,6 +97,104 @@ final class AccessTests: XCTestCase {
         XCTAssertFalse(monitor.soundEnabled)
         XCTAssertFalse(monitor.paused)
         XCTAssertNil(monitor.standby)
+    }
+
+    @MainActor func testPairedPhoneCanPauseAndResumeMacWatch() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let remote = Remote(access: Access(host: host, login: login), makeView: { LiveCapture(allowAudio: false) })
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera, remote: remote)
+        defer { monitor.stop() }
+        remote.issueCode()
+        let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
+        let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        var headers = ["Cookie":cookie]
+        func status() throws -> [String:Any] {
+            let response = remote.respond(request("GET", "/status", headers))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: response.data) as? [String:Any])
+        }
+        func post(_ path: String) -> Int { remote.respond(request("POST", path, headers)).status }
+
+        monitor.minutes = 15
+        try await camera.preparePreview(monitor)
+        let image = try XCTUnwrap(monitor.image)
+        await monitor.arm()
+        let session = try XCTUnwrap(monitor.sessions.first?.id)
+        let initial = try status()
+        headers["X-Watch"] = try XCTUnwrap(initial["watch"] as? String)
+        XCTAssertEqual(post("/pause"), 401)
+        headers["X-CSRF"] = try XCTUnwrap(initial["csrf"] as? String)
+        XCTAssertEqual(post("/live"), 200)
+        let lease = try XCTUnwrap(remote.live?.lease)
+        XCTAssertEqual(post("/pause"), 204)
+        XCTAssertFalse(lease.valid())
+        XCTAssertNil(camera.receive)
+        XCTAssertEqual(post("/pause"), 409)
+        let paused = try status()
+        XCTAssertEqual(paused["paused"] as? Bool, true)
+        headers["X-Standby"] = try XCTUnwrap(paused["standby"] as? String)
+        XCTAssertEqual(post("/standby/start"), 204)
+        XCTAssertEqual(post("/standby/start"), 409)
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertEqual(monitor.sessions.map(\.id), [session])
+        XCTAssertFalse(monitor.remoteWatch)
+        XCTAssertTrue(monitor.canExtend)
+        XCTAssertEqual(try XCTUnwrap(status()["until"] as? Double), try XCTUnwrap(initial["until"] as? Double), accuracy: 1.1)
+        XCTAssertEqual(post("/pause"), 409, "A resumed watch needs a fresh token")
+        XCTAssertTrue(monitor.pause())
+        XCTAssertEqual(post("/standby/start"), 409)
+        headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
+        XCTAssertEqual(post("/standby/start"), 204)
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertEqual(camera.accessRequests, 1)
+        XCTAssertEqual(monitor.sessions.first?.pauses.count, 2)
+        remote.disable()
+        XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertFalse(monitor.pauseFromPhone())
+        XCTAssertTrue(monitor.pause())
+        XCTAssertFalse(monitor.startFromPhone())
+    }
+
+    @MainActor func testReplacingPhoneCancelsPendingResumeButKeepsMacSession() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let remote = Remote(access: Access(host: host, login: login))
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera, remote: remote)
+        defer { monitor.stop() }
+        func pair() throws {
+            remote.issueCode()
+            let code = try XCTUnwrap(remote.access?.code)
+            XCTAssertEqual(remote.respond(request("POST", "/pair", ["X-Pair-Code":code])).status, 204)
+        }
+        try pair()
+        try await camera.preparePreview(monitor)
+        let image = try XCTUnwrap(monitor.image)
+        await monitor.arm()
+        let session = try XCTUnwrap(monitor.sessions.first?.id)
+        XCTAssertTrue(monitor.pause())
+        let deadline = try XCTUnwrap(monitor.standby?.limit.deadline)
+        XCTAssertTrue(monitor.startFromPhone())
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNotNil(camera.receive)
+        try pair()
+        monitor.tick()
+        XCTAssertNil(camera.receive)
+        XCTAssertTrue(monitor.paused)
+        XCTAssertNil(monitor.standby?.pairing)
+        XCTAssertEqual(monitor.standby?.limit.deadline, deadline)
+        XCTAssertFalse(monitor.startFromPhone())
+        monitor.resumeOnMac()
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertEqual(monitor.sessions.map(\.id), [session])
     }
 
     @MainActor func testSoundMediaRequiresPairingAndVisibleSession() throws {
@@ -183,7 +280,7 @@ final class AccessTests: XCTestCase {
         await monitor.setSoundDetection(.detectWhimpersAndHowls, enabled: false)
         await monitor.arm()
         XCTAssertEqual(monitor.phase, .armed)
-        XCTAssertFalse(monitor.pauseFromPhone())
+        XCTAssertTrue(monitor.pauseFromPhone())
         XCTAssertEqual(requests, 5)
     }
 

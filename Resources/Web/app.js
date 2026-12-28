@@ -429,7 +429,7 @@ function standbyPanel(data) {
   const button = $('arm');
   button.hidden = !data.standby;
   $('extend').hidden = !!data.remoteWatch || !!data.paused;
-  $('pause').hidden = !data.remoteWatch || !data.watch;
+  $('pause').hidden = !data.watch;
   $('pause').disabled = false;
   if (data.paused && !data.standby) {
     $('until').textContent = 'Session paused';
@@ -440,7 +440,7 @@ function standbyPanel(data) {
   if (!data.standby) return;
   const until = time(data.standbyUntil).slice(0,5);
   const pending = startingWatch || data.startingWatch;
-  $('until').textContent = 'Standby until ' + until + ' · Warsaw';
+  $('until').textContent = (data.paused ? 'Session ends at ' : 'Standby until ') + until + ' · Warsaw';
   $('observation').textContent = pending ? 'Starting camera…' : data.paused ? 'Paused' : 'Ready to start';
   $('last').textContent = data.paused ? 'Camera and microphone off' : data.tracking
     ? 'Uses the areas selected on your Mac. Monitoring ends at ' + until + '.'
@@ -457,7 +457,8 @@ $('arm').onclick = async () => {
     await request('/standby/start', {'X-Standby':status.standby});
     notice();
   } catch {
-    notice('Couldn’t start the camera. Check that the Mac is still on standby.');
+    notice(status?.paused ? 'Couldn’t resume monitoring. Check that the session is still paused.' :
+      'Couldn’t start the camera. Check that the Mac is still on standby.');
   } finally {
     startingWatch = false;
     await refresh();

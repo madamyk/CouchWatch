@@ -42,7 +42,7 @@ If a control is missing after an update, reload Safari or reopen the Home Screen
 
 ### Controls during a watch
 
-Use **Pause** below the Mac preview or in the paw menu to close the camera, microphone and live stream. **Resume monitoring** continues the same session with its original deadline, even without a paired phone. If the watch started from standby, you can pause on one device and resume on the other. A watch started directly on the Mac can only be resumed there.
+Use **Pause** below the Mac preview, in the paw menu or on your paired iPhone to turn off the camera, microphone and live stream. Whether you started monitoring on the Mac or from standby, choose **Resume monitoring** on either device to continue the same session with its original deadline. You can always pause and resume on the Mac without a paired phone.
 
 The Mac sidebar and iPhone dashboard show **Track visits**, a check interval picker, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses until this session ends. Tap a status icon or sound badge at the top of the dashboard for an explanation.
 
@@ -52,7 +52,7 @@ The Mac sidebar and iPhone dashboard show **Track visits**, a check interval pic
 | --- | --- |
 | Start monitoring / Start camera | Starts the watch approved in Mac standby with the reviewed areas and original deadline. |
 | Watch live / End live | Opens or closes a stream. Ending live playback leaves monitoring running. |
-| Pause | For a watch started from standby, closes the stream, camera and microphone and returns to standby. |
+| Pause | Closes the stream, camera and microphone while keeping the session open until its deadline. |
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
 | End session | Ends the watch and remote start permission, even while paused. A new start requires setup on the Mac. |
 | Track visits | Turn tracking on or off. With tracking on, select a check interval from 2 to 30 seconds. |
