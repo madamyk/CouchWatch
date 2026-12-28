@@ -45,83 +45,107 @@ struct CouchWatchSettings: View {
     @AppStorage("hideDockIcon") private var hidden = false
     @FocusState private var editingName: Bool
 
+    enum Page: String, CaseIterable {
+        case general = "General"
+        case monitoring = "Monitoring"
+    }
+
+    @State var page: Page = .general
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            AppearanceSettings()
-            Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Dog detection interval", systemImage: "timer")
-                        .font(.headline)
-                    Spacer()
-                    Button("Show Logs…") { monitor.showingLogs = true }
-                        .buttonStyle(.link)
-                }
-                DetectionIntervalPicker(monitor: monitor)
-                hint(monitor.trackingEnabled
-                    ? "Visits take about \(monitor.detectionInterval.rawValue * 2) seconds to confirm. Short visits may be missed."
-                    : "This interval applies the next time you turn on tracking.")
-                Toggle(isOn: $monitor.closeUps) {
-                    Text("Check for small dogs").fontWeight(.medium)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.toggleStyle(.switch).controlSize(.small)
-                hint("If no animal is found, check the last sighting and up to three closer views. Uses extra processing.")
-                Toggle(isOn: $monitor.saveExitPhotos) {
-                    Text("Save exit photos").fontWeight(.medium)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.toggleStyle(.switch).controlSize(.small)
-                hint("Save each confirmed exit in Mac History. Photos last 24 hours, or 7 days when archived.")
-                Toggle(isOn: $monitor.saveSoundClips) {
-                    Text("Save sound clips").fontWeight(.medium)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.toggleStyle(.switch).controlSize(.small)
-                hint("With sound detection on, save up to 5 seconds per episode for playback here and on your paired iPhone. Clips expire with the session.")
+        VStack(spacing: 0) {
+            DashboardSwitch(options: Page.allCases, selection: $page,
+                            foreground: palette.accent, highlight: palette.accent.opacity(0.13),
+                            background: palette.inset) { page in
+                Label(page.rawValue, systemImage: page == .general ? "gearshape" : "pawprint")
             }
-            Divider()
-            SoundDetectionSettings(monitor: monitor)
-            Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Dog’s name", systemImage: "tag").font(.headline)
-                TextField("Optional", text: Binding(
-                    get: { monitor.dogName },
-                    set: { monitor.dogName = String($0.prefix(40)) }
-                ))
-                .accessibilityLabel("Dog’s name")
-                .textFieldStyle(.plain).focused($editingName)
-                .onSubmit { editingName = false }
-                .padding(.horizontal, 12).frame(height: 36)
-                .background(palette.inset, in: RoundedRectangle(cornerRadius: 9))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9).strokeBorder(editingName ? palette.accent : Color.primary.opacity(0.14))
-                        .allowsHitTesting(false)
-                }
-                hint("“" + DogObservation.onCouch.text(name: monitor.dogName, area: monitor.areas.first?.name ?? "Couch") + "”")
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 7) {
-                Toggle(isOn: Binding(
-                    get: { !hidden },
-                    set: { show in
-                        if NSApp.setActivationPolicy(show ? .regular : .accessory) {
-                            hidden = !show
-                            if show { CouchWatchDelegate.applyDockIcon() }
-                            NSApp.activate()
-                        }
+            .padding(.bottom, 6)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: page == .general ? 20 : 13) {
+                    switch page {
+                    case .general:
+                        general
+                    case .monitoring:
+                        monitoring
                     }
-                )) {
-                    Label("Show CouchWatch in the Dock", systemImage: "dock.rectangle")
-                        .font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                }.toggleStyle(.switch).controlSize(.small)
-                hint("The paw menu is always available.")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 12).padding(.bottom, 18)
             }
+            .id(page)
+            .scrollIndicators(.automatic)
+
             Divider()
             HStack {
-                Text("CouchWatch").fontWeight(.medium)
+                Button { monitor.showingLogs = true } label: {
+                    Label("Show Logs", systemImage: "list.bullet.rectangle")
+                }
+                .buttonStyle(.plain).foregroundStyle(palette.accent)
+                .help("Show Logs (⌥⌘L)")
                 Spacer()
-                Text(AppVersion.label).monospacedDigit()
-            }.font(.caption).foregroundStyle(.secondary)
+                Text("CouchWatch " + AppVersion.label)
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            .font(.callout).padding(.vertical, 14)
         }
         .tint(palette.accent)
+    }
+
+    @ViewBuilder private var general: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Dog’s name").font(.headline)
+            TextField("Optional", text: Binding(
+                get: { monitor.dogName },
+                set: { monitor.dogName = String($0.prefix(40)) }
+            ))
+            .accessibilityLabel("Dog’s name")
+            .textFieldStyle(.plain).focused($editingName)
+            .onSubmit { editingName = false }
+            .padding(.horizontal, 12).frame(height: 36)
+            .background(palette.inset, in: RoundedRectangle(cornerRadius: 9))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9).strokeBorder(editingName ? palette.accent : Color.primary.opacity(0.14))
+                    .allowsHitTesting(false)
+            }
+            hint("“" + DogObservation.onCouch.text(name: monitor.dogName, area: monitor.areas.first?.name ?? "Couch") + "”")
+        }
+
+        Divider()
+        AppearanceSettings()
+        Divider()
+
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(
+                get: { !hidden },
+                set: { show in
+                    if NSApp.setActivationPolicy(show ? .regular : .accessory) {
+                        hidden = !show
+                        if show { CouchWatchDelegate.applyDockIcon() }
+                        NSApp.activate()
+                    }
+                }
+            )) {
+                Label("Show in Dock", systemImage: "dock.rectangle")
+                    .fontWeight(.medium).frame(maxWidth: .infinity, alignment: .leading)
+            }.toggleStyle(.switch).controlSize(.small)
+            hint("The paw menu stays available in the menu bar.")
+        }
+    }
+
+    @ViewBuilder private var monitoring: some View {
+        DetectionSettings(monitor: monitor, mode: .settings)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Saved media").font(.headline)
+            SettingsGroup {
+                SettingsToggle(title: "Save exit photos", symbol: "photo", isOn: $monitor.saveExitPhotos)
+                    .help("Save a photo when a visit ends. Exit photos are visible in Mac History.")
+                Divider().padding(.leading, 28)
+                SettingsToggle(title: "Save sound clips", symbol: "waveform", isOn: $monitor.saveSoundClips)
+                    .help("Save up to 5 seconds per detected episode for playback on your Mac and paired iPhone.")
+            }
+            hint("Clips last up to 5 seconds. Media expires after 24 hours, or 7 days when archived.")
+        }
     }
 
     private func hint(_ text: String) -> some View {
@@ -130,12 +154,52 @@ struct CouchWatchSettings: View {
     }
 }
 
+struct VisitTrackingSettings: View {
+    enum Mode { case summary, live, settings }
+
+    @ObservedObject var monitor: Monitor
+    let mode: Mode
+
+    private var showInterval: Bool {
+        mode == .settings || (mode != .summary && monitor.trackingEnabled && !monitor.startingApprovedWatch)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsToggle(title: "Track visits", symbol: "pawprint.fill", isOn: $monitor.trackingEnabled)
+                .disabled(monitor.startingApprovedWatch || (!monitor.canTrack && !monitor.trackingEnabled))
+            if mode == .summary {
+                Text(monitor.trackingEnabled ? "Every \(monitor.detectionInterval.rawValue) seconds" :
+                        "Camera only · No visit photos")
+                    .font(.callout).foregroundStyle(.secondary).padding(.leading, 28)
+            }
+            if showInterval {
+                DetectionIntervalPicker(monitor: monitor)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Check interval")
+                if mode == .settings {
+                    Text(monitor.trackingEnabled
+                        ? "Visits take about \(monitor.detectionInterval.rawValue * 2)s to confirm."
+                        : "Applies when you turn on tracking.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .help("Three checks confirm a visit. Longer intervals can miss short visits.")
+                }
+            }
+            if monitor.trackingEnabled && (monitor.watchLength(at: Date()) ?? 0) <= Double(monitor.detectionInterval.rawValue * 2)
+                && monitor.phase != .armed && monitor.standby == nil {
+                Text("Choose a longer watch or shorter interval to allow three checks.")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 struct DetectionIntervalPicker: View {
     @ObservedObject var monitor: Monitor
     @Environment(\.dogPalette) private var palette
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 2) {
             ForEach(DetectionInterval.allCases, id: \.self) { interval in
                 let selected = monitor.detectionInterval == interval
                 Button {
@@ -144,14 +208,10 @@ struct DetectionIntervalPicker: View {
                     Text("\(interval.rawValue)s")
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .frame(maxWidth: .infinity, minHeight: 26)
                         .foregroundStyle(selected ? palette.onFill : Color.primary)
-                        .background(selected ? palette.fill : palette.subtle,
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(selected ? palette.accent.opacity(0.6) : Color.clear)
-                        }
+                        .background(selected ? palette.fill : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Check every \(interval.rawValue) seconds for this and future watches.")
@@ -159,6 +219,8 @@ struct DetectionIntervalPicker: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .padding(3)
+        .background(palette.inset, in: RoundedRectangle(cornerRadius: 9))
     }
 }
 
@@ -171,20 +233,20 @@ enum AppVersion {
     }
 }
 
-struct SoundDetectionSettings: View {
-    @Environment(\.dogPalette) private var palette
+struct DetectionSettings: View {
     @ObservedObject var monitor: Monitor
+    var mode: VisitTrackingSettings.Mode = .live
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Sound detection").font(.headline)
-            VStack(spacing: 8) {
+            Text("Detection").font(.headline)
+            SettingsGroup {
+                VisitTrackingSettings(monitor: monitor, mode: mode)
+                Divider().padding(.leading, 28)
                 soundToggle(.detectBarks, "Barking", symbol: DogSound.Kind.bark.symbol)
                 Divider().padding(.leading, 28)
                 soundToggle(.detectWhimpersAndHowls, "Whimpering & howling", symbol: DogSound.Kind.whimper.symbol)
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 12))
             if let issue = monitor.soundIssue {
                 Text(issue).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
@@ -194,15 +256,37 @@ struct SoundDetectionSettings: View {
 
     private func soundToggle(_ setting: Monitor.SoundSetting, _ title: String, symbol: String) -> some View {
         let enabled = setting == .detectBarks ? monitor.detectBarks : monitor.detectWhimpersAndHowls
-        return Toggle(isOn: Binding(get: { enabled }, set: { value in
+        return SettingsToggle(title: title, symbol: symbol, isOn: Binding(get: { enabled }, set: { value in
             Task { await monitor.setSoundDetection(setting, enabled: value) }
-        })) {
+        }))
+        .disabled(!monitor.canChangeSoundDetection)
+    }
+}
+
+private struct SettingsGroup<Content: View>: View {
+    @Environment(\.dogPalette) private var palette
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 8, content: content)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct SettingsToggle: View {
+    @Environment(\.dogPalette) private var palette
+    let title: String
+    let symbol: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
             HStack(spacing: 8) {
-                Image(systemName: symbol).frame(width: 20).foregroundStyle(enabled ? palette.accent : .secondary)
+                Image(systemName: symbol).frame(width: 20).foregroundStyle(isOn ? palette.accent : .secondary)
                 Text(title).fontWeight(.medium)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch).controlSize(.small).tint(palette.accent)
-        .disabled(!monitor.canChangeSoundDetection)
     }
 }

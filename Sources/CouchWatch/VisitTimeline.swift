@@ -135,6 +135,8 @@ public struct SessionReview {
     public static let outsideColor = 0x88A8E8
     public let outside: [DateInterval]
     public let breakdown: [Category]
+    /// Keep every category for accounting, but omit buckets that display as zero seconds.
+    public var visibleCategories: [Category] { breakdown.filter { $0.seconds >= 1 } }
     public let pauses: [DateInterval]
     public var activeDuration: TimeInterval { chart.duration }
 

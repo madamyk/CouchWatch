@@ -44,7 +44,7 @@ import XCTest
         XCTAssertEqual(try load("/standby/start").status, 204)
         XCTAssertEqual(try status()["remoteWatch"] as? Bool, false)
         XCTAssertEqual(try status()["until"] as? Double, deadline)
-        XCTAssertEqual(try load("/disarm").status, 204)
+        XCTAssertEqual(try load("/return-to-standby").status, 204)
         XCTAssertEqual(try status()["watch"] as? String, "")
         XCTAssertEqual(try status()["live"] as? String, "")
         XCTAssertNotNil(try status()["standby"])
@@ -60,6 +60,8 @@ import XCTest
         XCTAssertEqual(try status()["paused"] as? Bool, false)
         XCTAssertEqual(try load("/pause").status, 204)
         XCTAssertEqual(try load("/standby/end").status, 204)
+        XCTAssertNil(try status()["standby"])
+        XCTAssertEqual(try load("/standby/start").status, 409)
         XCTAssertEqual(try status()["remoteWatch"] as? Bool, false)
     }
 }

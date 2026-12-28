@@ -29,17 +29,20 @@ struct AreaEditor: View {
     @FocusState private var editing: UUID?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("Watch areas").font(.headline)
+                    .help("At least 50% of the dog’s box must be inside one area. The largest overlap wins.")
                 Spacer()
                 if !monitor.drawing {
                     Button {
                         editing = nil
                         monitor.drawing = true
                     } label: {
-                        Image(systemName: "square.dashed").foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24).contentShape(Rectangle())
+                        Label("Draw", systemImage: "square.dashed")
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8).frame(height: 26)
+                            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain).disabled(monitor.image == nil)
                     .accessibilityLabel("Draw area").help("Draw a custom rectangle")
@@ -53,57 +56,58 @@ struct AreaEditor: View {
                     }
                 } label: {
                     Label(monitor.drawing ? "Cancel" : "Add area", systemImage: monitor.drawing ? "xmark" : "plus")
-                        .foregroundStyle(palette.accent).fontWeight(.semibold)
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 8).frame(height: 26)
+                        .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain).disabled(monitor.image == nil)
             }
+            .font(.callout.weight(.semibold))
             if !WatchArea.valid(monitor.areas) {
                 Text("Give every area a unique name.").foregroundStyle(.orange)
-            } else {
-                Text(monitor.drawing ? "Drag a rectangle over the new spot in the camera view." :
-                    "At least 50% of the dog’s box must be inside one area. The largest overlap wins.")
+            } else if monitor.drawing {
+                Text("Drag a rectangle in the camera view.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(spacing: 9) {
-                        ForEach($monitor.areas) { $area in
-                            let id = area.id
-                            let selected = id == monitor.selectedArea && !monitor.drawing
-                            HStack(spacing: 9) {
-                                ColorPicker("Area color", selection: Binding(
-                                    get: { Accent(area.color).color },
-                                    set: { if let color = Accent($0) { area.color = color.value } }
-                                ), supportsOpacity: false).labelsHidden().help("Choose area color")
-                                TextField("Area name", text: Binding(get: { area.name },
-                                    set: { area.name = String($0.prefix(24)) }))
-                                    .textFieldStyle(.plain).fontWeight(.medium)
-                                    .focused($editing, equals: area.id)
-                                    .onSubmit { editing = nil }
-                                if monitor.areas.count > 1 {
-                                    Button {
-                                        editing = nil
-                                        monitor.removeArea(id)
-                                    } label: { Image(systemName: "trash") }
-                                    .buttonStyle(.borderless).foregroundStyle(.secondary)
-                                    .accessibilityLabel("Remove " + area.name)
-                                }
-                            }
-                            .padding(12)
-                            .background(selected ? palette.accent.opacity(0.10) : palette.subtle, in: RoundedRectangle(cornerRadius: 11))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 11).strokeBorder(selected ? palette.accent.opacity(0.5) : .clear)
-                                    .allowsHitTesting(false)
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture { select(id) }
-                            .id(id)
+            VStack(spacing: 9) {
+                ForEach($monitor.areas) { $area in
+                    let id = area.id
+                    let selected = id == monitor.selectedArea && !monitor.drawing
+                    HStack(spacing: 8) {
+                        ColorPicker("Area color", selection: Binding(
+                            get: { Accent(area.color).color },
+                            set: { if let color = Accent($0) { area.color = color.value } }
+                        ), supportsOpacity: false)
+                        .labelsHidden()
+                        .frame(width: 16, height: 16).clipShape(Circle())
+                        .overlay(Circle().strokeBorder(.primary.opacity(0.18)).allowsHitTesting(false))
+                        .frame(width: 20, height: 20).contentShape(Rectangle())
+                        .help("Choose area color")
+                        TextField("Area name", text: Binding(get: { area.name },
+                            set: { area.name = String($0.prefix(24)) }))
+                            .textFieldStyle(.plain).fontWeight(.medium)
+                            .focused($editing, equals: area.id)
+                            .onSubmit { editing = nil }
+                        if monitor.areas.count > 1 {
+                            Button {
+                                editing = nil
+                                monitor.removeArea(id)
+                            } label: { Image(systemName: "trash").frame(width: 20, height: 20) }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                            .accessibilityLabel("Remove " + area.name)
                         }
                     }
+                    .padding(.horizontal, 12).frame(height: 40)
+                    .background(selected ? palette.accent.opacity(0.10) : palette.subtle, in: RoundedRectangle(cornerRadius: 11))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 11).strokeBorder(selected ? palette.accent.opacity(0.5) : .clear)
+                            .allowsHitTesting(false)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { select(id) }
+                    .id(id)
                 }
-                .onChange(of: monitor.selectedArea) { _, id in reader.scrollTo(id) }
             }
         }
-        .padding(.bottom, 16)
         .onChange(of: editing) { _, id in if let id { select(id) } }
     }
 

@@ -47,6 +47,12 @@ async function fetch(path, options) {
     Object.assign(state,{watch:'',remoteWatch:false,standby:'resume',standbyUntil:state.until,paused:true,soundListening:false,live:''});
     return new Response(null,{status:204});
   }
+  if (['/return-to-standby','/standby/new','/standby/end','/disarm'].includes(path)) {
+    if (state.paused) assert.equal(options.headers['X-Standby'], state.standby);
+    const ready = path === '/return-to-standby' || path === '/standby/new';
+    Object.assign(state,{watch:'',standby:ready ? 'fresh' : null,paused:false,sessionSeconds:ready ? 900 : null});
+    return new Response(null,{status:204});
+  }
   if (path.startsWith('/standby/')) {
     assert.equal(options.headers['X-Standby'], state.standby);
     assert.equal(path, '/standby/start');
@@ -151,7 +157,7 @@ assert.equal($('visitIndicator')['aria-label'], undefined);
 delete state.visitIndicator;
 assert.match($('until').textContent, /^Camera on until /);
 assert.match($('last').textContent, /^Last frame /);
-assert.equal($('disarm').textContent, 'Stop camera');
+assert.equal($('disarm').textContent, 'End session');
 assert.equal($('pause').hidden, false);
 assert.equal(document.documentElement.style['--accent'], '#FD90BC');
 assert.equal($('trackingRow').hidden, false);
@@ -207,6 +213,9 @@ state.watch = 'first';
 await events.pageshow();
 assert.equal($('watch').disabled, false);
 $('disarm').onclick();
+assert.equal($('finish').open, true);
+$('finishCancel').onclick();
+assert.equal($('finish').open, false);
 assert.ok(!calls.includes('/disarm'));
 await $('watch').onclick();
 await setImmediate();
@@ -274,6 +283,11 @@ assert.equal($('totals').children[0].children[1].textContent, '30s · 50%');
 state.sessions[0].outside = [];
 state.sessions[0].areas.push({id:'outside', name:'Other place', color:'#88A8E8', seconds:0, fraction:0},
   {id:'unknown', name:'Not detected', seconds:30, fraction:.5});
+await events.pageshow();
+assert.equal($('totals').children.length, 2);
+assert.equal($('totals').children[1].children[0].children[0].class, 'statusIcon notDetected');
+assert.match($('from').textContent, /^\d\d:\d\d:\d\d$/);
+state.sessions[0].areas[1].seconds = 5;
 await events.pageshow();
 assert.equal($('totals').children[1].children[0].textContent, 'Other place');
 assert.equal($('totals').children[1].style['--area'], '#88A8E8');
@@ -357,6 +371,19 @@ await events.pageshow();
 assert.equal($('photo').open, false);
 assert.equal($('timeline').hidden, true);
 assert.equal($('evidence').src, undefined);
+const priorSessions = state.sessions;
+state.sessions = [{id:'long', start:1000, end:9800, areas:[
+  {name:'Bed',seconds:0,fraction:0}, {name:'Couch',seconds:3720,fraction:.42},
+  {name:'Other place',seconds:0,fraction:0}, {name:'Not detected',seconds:5080,fraction:.58}
+]}];
+await events.pageshow();
+assert.equal($('totals').children.length, 2);
+assert.equal($('totals').children[0].children[1].textContent, '1h 2m · 42%');
+assert.equal($('totals').children[1].children[1].textContent, '1h 25m · 58%');
+assert.match($('from').textContent, /^\d\d:\d\d$/);
+assert.match($('through').textContent, /^\d\d:\d\d$/);
+state.sessions = priorSessions;
+await events.pageshow();
 console.log('Visit graph, tap preview and expiry passed.');
 
 paired = false;
@@ -407,6 +434,11 @@ Object.assign(state, {watch:'', standby:'grant', paused:false, standbyUntil:1180
 await events.pageshow();
 assert.equal($('arm').hidden, false);
 assert.equal($('observation').textContent, 'Ready to start');
+assert.match($('until').textContent, /^Session ends at /);
+delete state.standbyUntil;
+state.sessionSeconds = 10800;
+await events.pageshow();
+assert.equal($('until').textContent, 'Session length · 3h');
 assert.equal($('dashboard').hidden, false);
 assert.equal(elements.has('zones'), false);
 assert.equal(reloads, 0);
@@ -416,6 +448,7 @@ await Promise.all([$('arm').onclick(), $('arm').onclick()]);
 assert.equal($('arm').disabled, true);
 assert.equal($('arm').textContent, 'Starting…');
 assert.deepEqual(calls.slice(startCalls).filter(p => p.startsWith('/standby/')), ['/standby/start']);
+delete state.sessionSeconds;
 Object.assign(state, {standby:null, startingWatch:false, watch:'from-phone', remoteWatch:true, soundListening:true});
 await events.pageshow();
 assert.equal($('extend').hidden, true);
@@ -512,6 +545,25 @@ assert.equal($('clip').src, undefined);
 assert.equal($('clip').hidden, true);
 assert.equal(track.hidden, true);
 console.log('One-tap standby start, duplicate suppression and dog sound timestamps passed.');
+for (const paused of [false,true]) {
+  for (const ready of [true,false]) {
+    Object.assign(state,{watch:paused ? '' : 'ending',standby:paused ? 'resume' : null,paused,nextSessionSeconds:900});
+    await events.pageshow();
+    $('disarm').onclick();
+    assert.equal($('finishStandby').disabled,false);
+    assert.match($('nextSession').textContent,/15m/);
+    await $(ready ? 'finishStandby' : 'finishOff').onclick();
+    assert.equal($('finish').open,false);
+    assert.equal($('arm').hidden,!ready);
+    assert.equal(calls.at(-2),paused ? (ready ? '/standby/new' : '/standby/end') : (ready ? '/return-to-standby' : '/disarm'));
+  }
+}
+Object.assign(state,{watch:'old'});
+await events.pageshow();
+$('disarm').onclick();
+state.watch = 'replacement';
+await events.pageshow();
+assert.equal($('finish').open,false);
 Object.assign(state, {watch:'', standby:'grant2', dashboardVersion:'new-version'});
 await events.pageshow();
 assert.equal(reloads, 1);

@@ -160,7 +160,7 @@ struct AppearanceSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            Label("Appearance", systemImage: "paintpalette").font(.headline)
+            Text("Appearance").font(.headline)
             HStack(spacing: 4) {
                 ForEach(CameraAppearance.allCases, id: \.self) { mode in
                     let selected = mode == appearance

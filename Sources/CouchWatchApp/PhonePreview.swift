@@ -65,6 +65,7 @@ private struct PhoneWebView: NSViewRepresentable {
     private var barks = true
     private var whimpers = true
     private var running = true
+    private var waiting = false
     private var startedFromPhone = false
     private var live = false
     private var interval: DetectionInterval = .five
@@ -126,9 +127,11 @@ private struct PhoneWebView: NSViewRepresentable {
         data["microphoneAuthorized"] = true
         data["canChangeSound"] = running
         data["saveSoundClips"] = true
-        if !running {
+        if running || pausedAt != nil { data["nextSessionSeconds"] = 3600 }
+        if waiting || pausedAt != nil {
             data["standby"] = "sample-standby"
-            data["standbyUntil"] = pausedAt == nil ? now + 3600 : start + Double(length)
+            if pausedAt == nil { data["sessionSeconds"] = 3600 }
+            else { data["standbyUntil"] = start + Double(length) }
         }
         return .json(data)
     }
@@ -169,7 +172,8 @@ private struct PhoneWebView: NSViewRepresentable {
             running = false
             live = false
             pausedAt = Date().timeIntervalSince1970
-        case "/disarm", "/standby/end":
+        case "/disarm", "/standby/end", "/return-to-standby", "/standby/new":
+            waiting = request.url?.path == "/return-to-standby" || request.url?.path == "/standby/new"
             running = false
             live = false
             let now = Date().timeIntervalSince1970
@@ -178,7 +182,8 @@ private struct PhoneWebView: NSViewRepresentable {
             startedFromPhone = false
             stopped = now
         case "/standby/start":
-            guard !running else { return Response(409) }
+            guard !running, waiting || pausedAt != nil else { return Response(409) }
+            waiting = false
             if let pausedAt {
                 pauses.append([pausedAt, Date().timeIntervalSince1970])
                 self.pausedAt = nil

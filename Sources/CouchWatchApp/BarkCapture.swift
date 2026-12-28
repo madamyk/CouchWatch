@@ -34,8 +34,8 @@ struct BarkCapture {
 
     /// Reuse a scheduled detection only when it belongs to this exact frame.
     /// Extra Vision passes never feed the visit tracker or change its schedule.
-    static func jpeg(_ frame: Frame, closeUps: Bool) -> Data? {
-        let result = frame.detection ?? DogDetector().check(frame.image, closeUps: closeUps)
+    static func jpeg(_ frame: Frame) -> Data? {
+        let result = frame.detection ?? DogDetector().check(frame.image)
         guard !result.failed, result.box != nil else { return nil }
         let width = min(frame.image.width, 768)
         let height = max(1, frame.image.height * width / frame.image.width)

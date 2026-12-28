@@ -16,13 +16,11 @@ struct Frame {
 struct DetectionSchedule {
     let id: UUID?
     var interval: DetectionInterval
-    var closeUps: Bool
     private var last: ContinuousClock.Instant?
 
-    init(id: UUID?, interval: DetectionInterval = .two, closeUps: Bool = true) {
+    init(id: UUID?, interval: DetectionInterval = .two) {
         self.id = id
         self.interval = interval
-        self.closeUps = closeUps
     }
 
     mutating func take(at now: ContinuousClock.Instant) -> UUID? {
@@ -71,7 +69,6 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
         queue.async {
             if self.detection.id == schedule.id {
                 self.detection.interval = schedule.interval
-                self.detection.closeUps = schedule.closeUps
             } else {
                 self.detection = schedule
                 self.detector = schedule.id == nil ? nil : DogDetector()
@@ -141,7 +138,7 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
             return
         }
         let result = detectionID.flatMap { _ in
-            detector?.check(image, buffer: buffer, closeUps: detection.closeUps)
+            detector?.check(image, buffer: buffer)
         }
         deliver?(.success(Frame(image: image, time: timestamp, detection: result,
                                 detectionID: detectionID, cameraID: cameraID)))

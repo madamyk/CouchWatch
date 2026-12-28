@@ -141,8 +141,7 @@ struct PhoneObservation {
         let sessionID = watch.id
         let tracking = detectionID
         let captureID = barkCapture.id
-        let crops = closeUps
-        let worker = Task.detached(priority: .utility) { BarkCapture.jpeg(frame, closeUps: crops) }
+        let worker = Task.detached(priority: .utility) { BarkCapture.jpeg(frame) }
         Task { [weak self] in
             let jpeg = await worker.value
             guard let self, self.session?.id == sessionID, self.detectionID == tracking,
@@ -253,16 +252,8 @@ struct PhoneObservation {
     @Published var saveExitPhotos: Bool {
         didSet { defaults.set(saveExitPhotos, forKey: "saveExitPhotos") }
     }
-    @Published var closeUps: Bool {
-        didSet {
-            defaults.set(closeUps, forKey: "closeUps")
-            diagnostic(.tracking, closeUps ? "Close-ups enabled" : "Close-ups disabled")
-            if hasAccess && trackingEnabled { camera.setTracking(schedule) }
-        }
-    }
-
     private var schedule: DetectionSchedule {
-        DetectionSchedule(id: detectionID, interval: detectionInterval, closeUps: closeUps)
+        DetectionSchedule(id: detectionID, interval: detectionInterval)
     }
     private let defaults: UserDefaults
     var header: String {
@@ -389,6 +380,7 @@ struct PhoneObservation {
     @Published var selectedArea = WatchArea.couch.id
     @Published var drawing = false
     private var session: WatchSession?
+    private var sessionTiming: Standby.Timing?
     private var nextHeartbeat = ContinuousClock.now
     @Published var error: String?
     private var key: String?
@@ -397,7 +389,27 @@ struct PhoneObservation {
     struct Standby {
         // Only this browser can start or resume. A nil pairing allows Mac resume only.
         var pairing: UUID?
-        let limit: WatchTimer
+        // A duration starts on the first approved frame. An explicit stop time
+        // or a paused session already has a deadline that cannot move.
+        enum Timing {
+            case duration(minutes: Int)
+            case deadline(WatchTimer)
+
+            var limit: WatchTimer? {
+                if case let .deadline(timer) = self { return timer }
+                return nil
+            }
+
+            func sessionTimer(at now: ContinuousClock.Instant = .now) -> WatchTimer {
+                switch self {
+                case let .duration(minutes): return WatchTimer(minutes: minutes, now: now)
+                case let .deadline(timer): return timer
+                }
+            }
+        }
+
+        let timing: Timing
+        var expired: Bool { timing.limit?.remaining() == 0 }
         let cameraKey: String
         let areas: [WatchArea]
         let token = UUID().uuidString
@@ -409,7 +421,7 @@ struct PhoneObservation {
     var paused: Bool { session?.paused == true }
     var startingApprovedWatch: Bool { standby != nil && phase == .preparing }
     var standbyEnd: Date? {
-        standby.map { Date().addingTimeInterval(Double($0.limit.remaining())) }
+        standby?.timing.limit.map { Date().addingTimeInterval(Double($0.remaining())) }
     }
     private(set) var watchID = ""
     var fresh: Bool { image != nil && lastUpdate.duration(to: .now) < .seconds(3) }
@@ -430,7 +442,11 @@ struct PhoneObservation {
     var ready: Bool { !requestingSound && watchLength(at: Date()) != nil && image != nil && (!trackingEnabled || (!drawing && WatchArea.valid(areas) && history != nil)) }
     var canPrepare: Bool { !requestingSound && (!trackingEnabled || history != nil) }
     var canTrack: Bool { history != nil }
-    var timeLeft: String { String(format:"%d:%02d:%02d", countdown/3600, (countdown/60)%60, countdown%60) }
+    var timeLeft: String {
+        if countdown < 300 { return String(format: "%d:%02d", countdown / 60, countdown % 60) }
+        // Round up so an hour-long watch doesn't immediately read as 59 minutes.
+        return elapsed(Double((countdown + 59) / 60 * 60))
+    }
 
     private static func openHistory() throws -> History {
         #if DEBUG
@@ -470,7 +486,6 @@ struct PhoneObservation {
         }
         currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
         saveExitPhotos = defaults.object(forKey: "saveExitPhotos") as? Bool ?? true
-        closeUps = defaults.object(forKey: "closeUps") as? Bool ?? true
         dogName = defaults.string(forKey: "dogName") ?? ""
         detectionID = (defaults.object(forKey: "trackCouchVisits") as? Bool ?? true) ? UUID() : nil
         self.remote.monitor = self
@@ -492,14 +507,19 @@ struct PhoneObservation {
               await canBeginLocally(), pairing == remote.access?.pairing?.id, !remote.reconnecting,
               let key, let seconds = watchLength(at: Date()) else { return }
         trimAreaNames()
-        let grant = Standby(pairing: pairing, limit: WatchTimer(seconds: seconds),
+        let timing: Standby.Timing = stopAt == nil ? .duration(minutes: minutes) : .deadline(WatchTimer(seconds: seconds))
+        let grant = Standby(pairing: pairing, timing: timing,
                             cameraKey: key, areas: WatchArea.valid(areas) ? areas : [.couch])
         stopAt = nil
         stop()
-        remoteStartPairing = pairing
+        enterStandby(grant)
+    }
+
+    private func enterStandby(_ grant: Standby) {
+        remoteStartPairing = grant.pairing
         standby = grant
-        timer = grant.limit
-        countdown = grant.limit.remaining()
+        timer = grant.timing.limit
+        countdown = timer?.remaining() ?? 0
         error = nil
         activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                         reason: "Waiting for a paired CouchWatch check-in")
@@ -522,7 +542,7 @@ struct PhoneObservation {
 
     func resumeOnMac() {
         guard paused, phase == .idle, canPrepare, let grant = standby else { return }
-        guard grant.limit.remaining() > 0 else { stop(); return }
+        guard !grant.expired else { stop(); return }
         if remoteStartPairing == nil { standby?.pairing = nil }
         beginPreparation()
     }
@@ -533,14 +553,14 @@ struct PhoneObservation {
         guard let grant = standby, grant.pairing != nil else { return }
         if startingApprovedWatch {
             releaseCamera()
-            timer = grant.limit
-            countdown = grant.limit.remaining()
+            timer = grant.timing.limit
+            countdown = timer?.remaining() ?? 0
         }
         standby?.pairing = nil
     }
 
     func startFromPhone() -> Bool {
-        guard phase == .idle, canPrepare, let grant = standby, grant.limit.remaining() > 0,
+        guard phase == .idle, canPrepare, let grant = standby, !grant.expired,
               let pairing = grant.pairing, pairing == remote.access?.pairing?.id, !remote.reconnecting else { return false }
         // The phase change rejects duplicate starts while the camera warms up.
         beginPreparation()
@@ -556,7 +576,7 @@ struct PhoneObservation {
         error = nil
         diagnostic(.camera, "Preparing camera")
         phase = .preparing
-        timer = WatchTimer(seconds: min(120, Double(standby?.limit.remaining() ?? 120)))
+        timer = WatchTimer(seconds: min(120, Double(standby?.timing.limit?.remaining() ?? 120)))
         countdown = timer?.remaining() ?? 0
         assessment = .waiting
         let token = generation
@@ -612,7 +632,7 @@ struct PhoneObservation {
             key = name
             if let grant = standby {
                 guard grant.cameraKey == name, grant.pairing == nil || grant.pairing == remote.access?.pairing?.id,
-                      grant.limit.remaining() > 0 else {
+                      !grant.expired else {
                     stop()
                     error = "Couldn’t use the approved camera setup. Prepare the camera again."
                     return
@@ -634,7 +654,7 @@ struct PhoneObservation {
         image = frame.image
         if let grant = standby {
             // Commit the watch only after the approved camera delivers a fresh frame.
-            startWatch(limit: grant.limit)
+            startWatch(limit: grant.timing.sessionTimer())
             if phase != .armed {
                 stop()
                 error = error ?? "Couldn’t start the watch. Prepare the camera again."
@@ -751,6 +771,9 @@ struct PhoneObservation {
             }
         } catch { self.error = error.localizedDescription; return }
         if limit == nil { savePreparedAreas() }
+        if !resuming {
+            sessionTiming = standby?.timing ?? (stopAt == nil ? .duration(minutes: minutes) : .deadline(watchTimer))
+        }
         standby = nil
         if resuming { diagnostic(.camera, "Watch resumed") }
         else if remoteStartPairing != nil { diagnostic(.camera, "Watch started from paired iPhone") }
@@ -784,6 +807,7 @@ struct PhoneObservation {
         guard canExtend else { return }
         diagnostic(.camera, "Watch extended")
         timer?.extend()
+        if case .deadline = sessionTiming, let timer { sessionTiming = .deadline(timer) }
         tick()
     }
     @discardableResult func pauseFromPhone() -> Bool {
@@ -798,7 +822,7 @@ struct PhoneObservation {
         let now = Date()
         // Bind resume to the current pairing and keep the session's existing deadline.
         let grant = Standby(pairing: remoteStartPairing ?? remote.access?.pairing?.id,
-                            limit: timer, cameraKey: key, areas: layout)
+                            timing: .deadline(timer), cameraKey: key, areas: layout)
         releaseCamera()
         standby = grant
         countdown = timer.remaining()
@@ -837,7 +861,30 @@ struct PhoneObservation {
         drawing = false
     }
 
+    // A paused session keeps its deadline. A new session reuses the original
+    // duration or the explicit end time, with a new one-use standby token.
+    var nextSessionTiming: Standby.Timing? {
+        guard phase == .armed || (paused && phase == .idle),
+              let pairing = remote.access?.pairing?.id, !remote.reconnecting,
+              remoteStartPairing == nil || remoteStartPairing == pairing,
+              !paused || standby?.pairing == pairing,
+              !requestingSound, history != nil, let timer, timer.remaining() > 0 else { return nil }
+        return sessionTiming
+    }
+
+    @discardableResult func endAndReturnToStandby() -> Bool {
+        guard let timing = nextSessionTiming, let pairing = remote.access?.pairing?.id,
+              let cameraKey = standby?.cameraKey ?? key, let session else { return false }
+        let next = Standby(pairing: pairing, timing: timing, cameraKey: cameraKey, areas: session.areas)
+        finish(stalled: false, next: next)
+        return standby?.token == next.token
+    }
+
     func stop(stalled: Bool = false) {
+        finish(stalled: stalled, next: nil)
+    }
+
+    private func finish(stalled: Bool, next: Standby?) {
         guard phase != .idle || standby != nil else { return }
         // Keep valid edits on cancel, timeout and standby. Never save a remote preview.
         if phase == .preparing, standby == nil, image != nil {
@@ -853,11 +900,15 @@ struct PhoneObservation {
         timer = nil
         defer {
             session = nil
+            sessionTiming = nil
             tracker = nil
-            detectBarks = defaults.bool(forKey: "detectBarks")
-            detectWhimpersAndHowls = defaults.bool(forKey: "detectWhimpersAndHowls")
-            applyTracking(defaults.object(forKey: "trackCouchVisits") as? Bool ?? true)
-            currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
+            // Keep phone overrides only when explicitly continuing on standby.
+            if standby == nil {
+                detectBarks = defaults.bool(forKey: "detectBarks")
+                detectWhimpersAndHowls = defaults.bool(forKey: "detectWhimpersAndHowls")
+                applyTracking(defaults.object(forKey: "trackCouchVisits") as? Bool ?? true)
+                currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
+            }
         }
         do {
             if var session {
@@ -868,6 +919,7 @@ struct PhoneObservation {
                 try history?.record(changes, session: session.id, at: now, ending: true, outside: session.outside, pauses: session.pauses)
             }
             try refresh()
+            if let next, !next.expired { enterStandby(next) }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -894,7 +946,7 @@ struct PhoneObservation {
     private var energy = WatchEnergy()
 
     private func sampleEnergy() {
-        let vision = trackingEnabled ? "\(detectionInterval.rawValue)s" + (closeUps ? " + crops" : "") : "off"
+        let vision = trackingEnabled ? "\(detectionInterval.rawValue)s + crops" : "off"
         let mode = "Vision \(vision) · Sound \(soundListening ? "on" : "off") · Live \(remote.live == nil ? "off" : "on")"
         if let report = energy.update(mode: mode) { diagnostic(.energy, report) }
     }
@@ -906,14 +958,14 @@ struct PhoneObservation {
         }
         defer { remote.tick() }
         let now = Date()
-        if let timer {
+        // Duration-based standby has no running timer, but still requires the same pairing.
+        if let grant = standby, grant.expired || (grant.pairing != nil && grant.pairing != remote.access?.pairing?.id) {
+            stop()
+        } else if let timer {
             countdown = timer.remaining()
-            if let grant = standby, grant.limit.remaining() == 0 || (grant.pairing != nil && grant.pairing != remote.access?.pairing?.id) {
+            if countdown == 0 {
                 stop()
-            } else if countdown == 0 {
-                stop()
-            }
-            else if hasAccess && lastUpdate.duration(to:.now) > .seconds(10) {
+            } else if hasAccess && lastUpdate.duration(to:.now) > .seconds(10) {
                 stop(stalled:true)
                 error = "Camera stopped delivering frames. Monitoring ended. Prepare again to retry."
             }

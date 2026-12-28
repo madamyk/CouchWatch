@@ -467,13 +467,16 @@ extension Monitor: RemoteWatch {}
 
     // Called after host, Tailscale identity, cookie and POST origin/CSRF checks.
     private func standbyRequest(_ request: Request) -> Response {
-        guard ["/standby/start", "/standby/end"].contains(request.path) else { return Response(404) }
+        guard ["/standby/start", "/standby/end", "/standby/new"].contains(request.path) else { return Response(404) }
         guard request.method == "POST", dashboardActive, let controller = startController,
               let grant = controller.standby, let pairing = grant.pairing, pairing == access?.pairing?.id,
               request.headers["x-standby"] == grant.token,
               request.headers["x-minutes"] == nil, request.headers["x-outlines"] == nil else { return Response(409) }
-        if request.path == "/standby/end" {
+        if request.path != "/standby/start" {
             guard controller.paused, controller.phase == .idle else { return Response(409) }
+            if request.path == "/standby/new" {
+                return Response(controller.endAndReturnToStandby() ? 204 : 409)
+            }
             controller.stop()
             return Response(204)
         }
@@ -516,9 +519,14 @@ extension Monitor: RemoteWatch {}
         if path.hasPrefix("/standby/") { return standbyRequest(request) }
         if request.method == "POST" {
             switch path {
-            case "/extend", "/disarm", "/live", "/tracking", "/pause", "/sound-detection":
+            case "/extend", "/disarm", "/return-to-standby", "/live", "/tracking", "/pause", "/sound-detection":
                 guard monitor.phase == .armed, request.headers["x-watch"] == monitor.watchID else {
                     return Response(409)
+                }
+                if path == "/return-to-standby" {
+                    guard dashboardActive, request.headers["x-minutes"] == nil,
+                          request.headers["x-outlines"] == nil else { return Response(409) }
+                    return Response(startController?.endAndReturnToStandby() == true ? 204 : 409)
                 }
                 if path == "/pause" {
                     return Response(startController?.pauseFromPhone() == true ? 204 : 409)
@@ -653,8 +661,19 @@ extension Monitor: RemoteWatch {}
                 status["observation"] = outdated ? "Standby · Reload this page to start" :
                     (controller.startingApprovedWatch ? "Starting camera…" : "Ready to start")
                 status["standby"] = grant.token
-                status["standbyUntil"] = now.timeIntervalSince1970 + Double(grant.limit.remaining())
+                switch grant.timing {
+                case let .duration(minutes):
+                    status["sessionSeconds"] = minutes * 60
+                case let .deadline(timer):
+                    status["standbyUntil"] = now.timeIntervalSince1970 + Double(timer.remaining())
+                }
                 status["startingWatch"] = controller.startingApprovedWatch
+            }
+            if let timing = startController?.nextSessionTiming {
+                switch timing {
+                case let .duration(minutes): status["nextSessionSeconds"] = minutes * 60
+                case let .deadline(timer): status["nextSessionUntil"] = now.timeIntervalSince1970 + Double(timer.remaining())
+                }
             }
             status["paused"] = startController?.paused == true
             status["remoteWatch"] = startController?.remoteWatch == true

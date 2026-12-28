@@ -1,38 +1,42 @@
 import SwiftUI
 import CouchWatch
 
-struct DashboardSidebar: View {
+struct DashboardSidebar<Controls: View>: View {
     @Environment(\.dogPalette) private var palette
     @ObservedObject var monitor: Monitor
     let showSettings: Bool
+    let idle: Bool
     @Binding var selected: String?
     @Binding var pendingDelete: Visit?
+    let chooseStopTime: () -> Void
     let reviewLatest: (String?) -> Void
+    @ViewBuilder let controls: () -> Controls
 
     private var preparing: Bool { monitor.phase == .preparing && !monitor.startingApprovedWatch }
+    private var firstSetup: Bool { idle && monitor.sessions.isEmpty }
     var body: some View {
         VStack(spacing: 0) {
-            tracking
-            Divider().padding(.vertical, 14)
             if showSettings {
-                ScrollView {
-                    CouchWatchSettings(monitor: monitor).padding(.bottom, 16)
+                CouchWatchSettings(monitor: monitor)
+            } else if idle {
+                if !firstSetup {
+                    visits
+                    Divider().padding(.bottom, 14)
                 }
-                .scrollIndicators(.automatic)
-            } else if preparing {
-                SoundDetectionSettings(monitor: monitor)
-                if monitor.trackingEnabled {
-                    Divider().padding(.vertical, 14)
-                    AreaEditor(monitor: monitor)
-                } else {
-                    Spacer()
-                }
+                sessionSetup
+                    .padding(.bottom, 22)
             } else {
-                if monitor.phase == .armed || (monitor.paused && monitor.phase == .idle) {
-                    SoundDetectionSettings(monitor: monitor)
-                    Divider().padding(.vertical, 14)
+                if preparing {
+                    preparation
+                } else if let standby = monitor.standby, !monitor.paused {
+                    standbySummary(standby)
+                } else {
+                    sessionStatus
+                    Divider().padding(.vertical, 12)
+                    visits
                 }
-                visits
+                Divider().padding(.bottom, 10)
+                controls().padding(.bottom, 16)
             }
         }
         .padding(.horizontal, 20).padding(.top, 16)
@@ -40,39 +44,123 @@ struct DashboardSidebar: View {
         .background(palette.sidebar)
     }
 
-    private var tracking: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: $monitor.trackingEnabled) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Track visits").font(.system(size: 15, weight: .semibold))
-                    if monitor.trackingEnabled && !showSettings && (preparing || monitor.phase == .armed || monitor.paused) {
-                        Text(preparing ? "Check interval · Saved for future watches" : "Check interval")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text(monitor.trackingEnabled ? "Every \(monitor.detectionInterval.rawValue) seconds" :
-                                "Camera only · No visit photos")
-                            .font(.callout).foregroundStyle(.secondary)
+    private var preparation: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    DetectionSettings(monitor: monitor)
+                    if monitor.trackingEnabled {
+                        AreaEditor(monitor: monitor)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.bottom, 12)
             }
-            .toggleStyle(.switch).tint(palette.accent)
-            .disabled(monitor.startingApprovedWatch || (!monitor.canTrack && !monitor.trackingEnabled))
-            if (preparing || monitor.phase == .armed || monitor.paused) && !showSettings && monitor.trackingEnabled && !monitor.startingApprovedWatch {
-                DetectionIntervalPicker(monitor: monitor)
+            .onChange(of: monitor.selectedArea) { _, id in reader.scrollTo(id) }
+        }
+    }
+
+    private func standbySummary(_ standby: Monitor.Standby) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 12) {
+                    Image(systemName: "iphone.radiowaves.left.and.right")
+                        .font(.title2).foregroundStyle(palette.accent)
+                        .frame(width: 40, height: 40)
+                        .background(palette.accent.opacity(0.13), in: Circle())
+                    VStack(alignment: .leading, spacing: 4) {
+                        Group {
+                            switch standby.timing {
+                            case let .duration(minutes):
+                                Text("Session length · " + elapsed(Double(minutes * 60)))
+                            case let .deadline(timer):
+                                Text("Ends at " + Date().addingTimeInterval(Double(timer.remaining())).warsaw)
+                            }
+                        }
+                        .font(.headline).monospacedDigit()
+                        Text("Keep the lid open.").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(palette.subtle, in: RoundedRectangle(cornerRadius: 12))
+
+                if monitor.trackingEnabled {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Watch areas").font(.headline)
+                        ForEach(standby.areas) { area in
+                            HStack(spacing: 8) {
+                                Circle().fill(Accent(area.color).color)
+                                    .overlay(Circle().strokeBorder(.primary.opacity(0.18)))
+                                    .frame(width: 16, height: 16).frame(width: 20)
+                                Text(area.name).fontWeight(.medium)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 11))
+                        }
+                    }
+                }
             }
-            if monitor.trackingEnabled && (monitor.watchLength(at: Date()) ?? 0) <= Double(monitor.detectionInterval.rawValue * 2)
-                && monitor.phase != .armed && monitor.standby == nil {
-                Text("Choose a longer watch or shorter interval to allow three checks.")
-                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 12)
+        }
+    }
+
+    @ViewBuilder private var sessionStatus: some View {
+        if let end = monitor.standbyEnd {
+            Label("Session ends at " + end.warsaw, systemImage: "pause.circle")
+                .font(.headline).foregroundStyle(palette.accent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(monitor.observation).font(.headline).lineLimit(2).help(monitor.observation)
+                Group {
+                    if let check = monitor.lastDetection {
+                        Text("Last dog check  \(check.warsaw)")
+                    } else if let last = monitor.lastFrame {
+                        Text("Last frame  \(last.warsaw)")
+                    }
+                }
+                .monospacedDigit().font(.callout).foregroundStyle(.secondary)
+                if let issue = monitor.soundIssue {
+                    Text(issue).font(.callout).foregroundStyle(.orange)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var sessionSetup: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("New session").font(.system(size: 17, weight: .bold, design: .rounded))
+                Spacer()
+                WatchDurationMenu(monitor: monitor, chooseStopTime: chooseStopTime)
+            }
+            if firstSetup {
+                DetectionSettings(monitor: monitor)
+                Spacer(minLength: 0)
+                Text("Check the view, then start monitoring or choose standby.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+            } else {
+                VisitTrackingSettings(monitor: monitor, mode: .summary)
+            }
+            Button(action: monitor.prepare) {
+                Label("Prepare camera", systemImage: "video")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PrimaryButtonStyle(.primary))
+            .disabled(!monitor.canPrepare)
+            .help("Preview the camera and check your areas before monitoring or standby.")
         }
     }
 
     @ViewBuilder private var visits: some View {
-        HStack {
-            Text(monitor.phase == .armed || monitor.paused ? "Current session" : "Latest session").font(.system(size: 15, weight: .semibold))
-            Spacer()
-            if !monitor.sessions.isEmpty {
+        if let latest = monitor.sessions.first {
+            HStack {
+                Text(monitor.phase == .armed || monitor.paused ? "Current session" : "Latest session").font(.system(size: 15, weight: .semibold))
+                Spacer()
                 Button { reviewLatest(nil) } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .foregroundStyle(palette.accent).frame(width: 26, height: 26)
@@ -81,17 +169,15 @@ struct DashboardSidebar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Review latest session").help("Review latest session in History")
             }
-        }
-        if let latest = monitor.sessions.first {
             let report = SessionReview(latest, visits: monitor.visits, now: Date())
             HStack {
-                Text(latest.start.visitTime)
+                Text(latest.start.sessionStamp(duration: report.duration))
                 Spacer()
                 if !latest.estimated { Text(elapsed(report.activeDuration)).monospacedDigit() }
             }.font(.callout).foregroundStyle(.secondary).padding(.vertical, 8)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(report.breakdown) { stat in
+                    ForEach(report.visibleCategories) { stat in
                         HStack(spacing: 7) {
                             if let color = stat.color {
                                 Circle().fill(Accent(color).color).frame(width: 9, height: 9)
@@ -112,7 +198,7 @@ struct DashboardSidebar: View {
                                 Label("\(kind.title) · \(events.count) \(events.count == 1 ? "episode" : "episodes")", systemImage: kind.symbol)
                                     .foregroundStyle(kind.tint(palette))
                                 Spacer()
-                                Text(last.time.preciseTime).monospacedDigit().foregroundStyle(.secondary)
+                                Text(last.time.rangeTime(duration: report.activeDuration)).monospacedDigit().foregroundStyle(.secondary)
                             }.padding(.vertical, 5)
                         }
                     }
@@ -137,7 +223,7 @@ struct DashboardSidebar: View {
         }
         Divider()
         Label("Photos kept 24h · Archives 7 days", systemImage: "lock")
-            .font(.callout).foregroundStyle(.secondary).padding(.vertical, 16)
+            .font(.callout).foregroundStyle(.secondary).padding(.vertical, idle ? 16 : 9)
     }
 
     private func outsideRow(_ match: WatchArea.Location) -> some View {
@@ -191,15 +277,30 @@ struct DashboardSidebar: View {
     }
 
     private var empty: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 24, weight: .light)).foregroundStyle(palette.accent)
-                .frame(width: 52, height: 52).background(palette.accent.opacity(0.075), in: Circle())
-            Text("No visits yet").font(.headline)
-            if !monitor.trackingEnabled {
-                Text("Turn on tracking to log visits.").font(.callout).foregroundStyle(.secondary)
-            }
-        }.padding(.vertical, 20).frame(maxWidth: .infinity, maxHeight: .infinity)
+        let symbol: String
+        let title: String
+        let hint: String
+        if monitor.paused {
+            (symbol, title, hint) = ("pause.fill", "Session paused", "Resume to continue this session.")
+        } else if monitor.phase != .armed {
+            (symbol, title, hint) = ("pawprint", "No area visits", "No visits were confirmed in a marked area.")
+        } else if monitor.trackingEnabled {
+            (symbol, title, hint) = ("pawprint.fill", "Watching for visits", "Visits will appear when your dog enters a marked area.")
+        } else {
+            (symbol, title, hint) = ("eye.slash", "Visit tracking is off", "Turn on Track visits to see activity here.")
+        }
+        return VStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .medium)).foregroundStyle(palette.accent)
+                .frame(width: 44, height: 44).background(palette.accent.opacity(0.10), in: Circle())
+            Text(title).font(.headline)
+            Text(hint).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .multilineTextAlignment(.center).padding(14)
+        .frame(maxWidth: .infinity)
+        .background(palette.subtle, in: RoundedRectangle(cornerRadius: 14))
+        .frame(maxHeight: .infinity)
     }
 }
 
@@ -316,7 +417,7 @@ private struct VisitRow: View {
     }
 
     var body: some View {
-        let end = visit.end?.preciseTime ?? "Now"
+        let end = visit.end?.rangeTime(duration: row.interval.seconds) ?? "Now"
         HStack(spacing: compact ? 9 : 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Button { select(row.entry) } label: {
@@ -330,7 +431,7 @@ private struct VisitRow: View {
                 .help(row.entry.title + " · " + visit.start.preciseTime)
                 let timeEvent = visit.reason == .lost ? row.outcome ?? row.entry : row.entry
                 Button { select(timeEvent) } label: {
-                    Text(visit.start.preciseTime + " – " + end)
+                    Text(visit.start.rangeTime(duration: row.interval.seconds) + " – " + end)
                         .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

@@ -11,6 +11,28 @@ final class VisitTimelineTests: XCTestCase {
               reason: end == nil ? nil : .exit, photo: Data([1]))
     }
 
+    func testSummaryCardsSkipUnusedAreasWithoutChangingSessionData() {
+        let bed = WatchArea(name: "Bed", color: 0xFFA769, seat: WatchArea.couch.seat)
+        let session = WatchSession(start: now.addingTimeInterval(-120), end: now, areas: [.couch, bed])
+        let empty = SessionReview(session, visits: [], now: now)
+        XCTAssertEqual(empty.visibleCategories.map(\.name), ["Not detected"])
+        let review = SessionReview(session, visits: [visit(-90, -60, session: session.id)], now: now)
+        XCTAssertEqual(review.visibleCategories.map(\.name), [WatchArea.couch.name, "Not detected"])
+        XCTAssertEqual(review.visibleCategories.map(\.seconds), [30, 90])
+        XCTAssertEqual(review.summaries.count, 2)
+    }
+
+    func testCompactTimeLabelsKeepSecondsForShortVisits() {
+        XCTAssertEqual(elapsed(22), "22s")
+        XCTAssertEqual(elapsed(60), "1m")
+        XCTAssertEqual(elapsed(299), "4m 59s")
+        XCTAssertEqual(elapsed(301), "5m")
+        XCTAssertEqual(elapsed(3599), "1h")
+        XCTAssertEqual(elapsed(3730), "1h 2m")
+        XCTAssertEqual(now.rangeTime(duration: 299), now.preciseTime)
+        XCTAssertEqual(now.rangeTime(duration: 300), now.warsaw)
+    }
+
     func testSwitchPreservesReviewAndSidebarShortcutOpensLatest() {
         let older = UUID()
         var navigation = DashboardNavigation(page: .timeline, session: older, playhead: .event("old"))
@@ -83,7 +105,7 @@ final class VisitTimelineTests: XCTestCase {
         var last = visit(-42, nil, session: session.id)
         last.area = bed
         let report = SessionReview(session, visits: [last, couch, first], now: now)
-        XCTAssertEqual(report.activity.map(\.gapDuration), [nil, "12s", "2m 0s"])
+        XCTAssertEqual(report.activity.map(\.gapDuration), [nil, "12s", "2m"])
         XCTAssertEqual(report.events.map(\.title), ["Entered Bed", "Bed · Last sighting", "Entered Couch",
                                                    "Left Couch", "Entered Bed"])
         XCTAssertEqual(report.chart.total, 88)

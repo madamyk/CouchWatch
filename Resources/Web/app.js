@@ -19,7 +19,16 @@ const clock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit', second: '2-digit'
 });
 const time = seconds => clock.format(seconds * 1000);
-const duration = s => s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor(s / 60) % 60 + 'm' : s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + s % 60 + 's';
+const minutesOnly = seconds => time(seconds).slice(0, 5);
+const rangeTime = (at, span) => span < 300 ? time(at) : minutesOnly(at);
+const duration = value => {
+  const s = Math.max(0, Math.floor(value));
+  if (s < 60) return s + 's';
+  if (s < 300 && s % 60) return Math.floor(s / 60) + 'm ' + s % 60 + 's';
+  const m = Math.round(s / 60);
+  if (m < 60) return m + 'm';
+  return Math.floor(m / 60) + 'h' + (m % 60 ? ' ' + m % 60 + 'm' : '');
+};
 const reasons = {paused:'Paused', open:'In progress', exit:'Left area', interrupted:'Interrupted', stopped:'Watch ended', trackingOff:'Tracking turned off'};
 let status, view, lastContact, polling = false, starting = false, generation = 0;
 let picture, historyKey, pairing = false, updatingSettings = false;
@@ -51,7 +60,7 @@ function closePhoto() {
 $('close').onclick = closePhoto;
 $('evidence').onerror = () => { closePhoto(); notice('This photo is no longer available.'); };
 const visitDate = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Warsaw', day:'numeric', month:'short'});
-const dated = seconds => visitDate.format(seconds * 1000) + ' · ' + time(seconds);
+const dated = (seconds, span) => visitDate.format(seconds * 1000) + ' · ' + rangeTime(seconds, span);
 const describe = v => v.area + ' · ' + time(v.start) + ' – ' + (v.end ? time(v.end) : 'now') + ' · ' + duration(v.duration);
 const entryTitle = v => v.entryTitle || 'Entered ' + v.area;
 const outcome = v => v.outcome || (v.reason === 'lost' ? v.area + ' · Last sighting' : reasons[v.reason]) || 'Visit ended';
@@ -250,8 +259,11 @@ function graph(visits, chart) {
   $('bars').replaceChildren();
   $('totals').replaceChildren();
   if (!chart) return drawSoundTrack(null, []);
-  $('sessionTime').textContent = dated(chart.start) + ' – ' + (chart.paused ? 'Paused' : chart.active ? 'Now' : time(chart.end)) + ' · Warsaw';
+  const span = chart.end - chart.start;
+  const endLabel = chart.paused ? 'Paused' : chart.active ? 'Now' : rangeTime(chart.end, span);
+  $('sessionTime').textContent = dated(chart.start, span) + ' – ' + endLabel + ' · Warsaw';
   for (const item of chart.areas) {
+    if (item.seconds < 1) continue;
     const row = document.createElement('div'), label = document.createElement('strong'), detail = document.createElement('span');
     if (item.id === 'unknown' && chart.outside) {
       label.className = 'withIcon';
@@ -265,6 +277,7 @@ function graph(visits, chart) {
     row.append(label, detail);
     $('totals').append(row);
   }
+  $('totals').hidden = !$('totals').children.length;
   const sounds = chart.sounds;
   drawSoundTrack(chart, sounds);
   $('sounds').hidden = !sounds.length;
@@ -292,9 +305,10 @@ function graph(visits, chart) {
       times.append(button);
     }
   }
-  $('from').textContent = time(chart.start);
-  $('through').textContent = time(chart.end);
-  const scale = 360 / Math.max(0.001, activeSeconds(chart, chart.end));
+  const active = activeSeconds(chart, chart.end);
+  $('from').textContent = rangeTime(chart.start, active);
+  $('through').textContent = rangeTime(wallTime(chart, active), active);
+  const scale = 360 / Math.max(0.001, active);
   for (const [start, end] of chart.outside || []) {
     const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     const left = activeSeconds(chart, start);
@@ -337,7 +351,7 @@ function timeline(data) {
     sessions.forEach((s, i) => {
       const option = document.createElement('option');
       option.value = i ? s.id : '';
-      option.textContent = s.active ? 'Current session' : i ? dated(s.start) : 'Latest session';
+      option.textContent = s.active ? 'Current session' : i ? dated(s.start, s.end - s.start) : 'Latest session';
       select.append(option);
     });
     select.value = sessions.slice(1).some(s => s.id === previous) ? previous : '';
@@ -374,7 +388,7 @@ function timeline(data) {
     const row = document.createElement('article'), description = document.createElement('div');
     const label = document.createElement('strong'), detail = document.createElement('p');
     label.textContent = v.area + ' · ' + duration(v.duration);
-    const range = time(v.start) + ' – ' + (v.end ? time(v.end) : 'Now');
+    const range = rangeTime(v.start, v.duration) + ' – ' + (v.end ? rangeTime(v.end, v.duration) : 'Now');
     const result = document.createElement('p');
     detail.textContent = range;
     result.textContent = outcome(v);
@@ -438,13 +452,14 @@ function standbyPanel(data) {
     $('controls').hidden = true;
   }
   if (!data.standby) return;
-  const until = time(data.standbyUntil).slice(0,5);
   const pending = startingWatch || data.startingWatch;
-  $('until').textContent = (data.paused ? 'Session ends at ' : 'Standby until ') + until + ' · Warsaw';
+  $('until').textContent = data.sessionSeconds && !data.paused
+    ? 'Session length · ' + duration(data.sessionSeconds)
+    : 'Session ends at ' + minutesOnly(data.standbyUntil) + ' · Warsaw';
   $('observation').textContent = pending ? 'Starting camera…' : data.paused ? 'Paused' : 'Ready to start';
   $('last').textContent = data.paused ? 'Camera and microphone off' : data.tracking
-    ? 'Uses the areas selected on your Mac. Monitoring ends at ' + until + '.'
-    : 'Camera only. The camera turns off at ' + until + '.';
+    ? 'Uses the areas selected on your Mac.'
+    : 'Camera only · Visit tracking is off.';
   button.disabled = !!pending;
   button.textContent = pending ? 'Starting…' : data.paused ? 'Resume monitoring' : data.tracking ? 'Start monitoring' : 'Start camera';
 }
@@ -523,6 +538,7 @@ function soundStatus(data) {
   if (data.saveSoundClips && !data.soundIssue) badge('clip', '5s', 'Saved clips', 'Your Mac saves up to five seconds of audio per episode.');
 }
 function show(data) {
+  if (ending && !sameSession(data)) dismissEnd();
   if (status?.watch !== data.watch) hideHint();
   if (data.icon && data.icon !== status?.icon) {
     for (const id of ['touchIcon', 'tabIcon']) {
@@ -542,8 +558,8 @@ function show(data) {
   root.style.setProperty('--on-fill', data.onFill || '#101116');
   const cameraOnly = data.tracking === false;
   renderSettings(data);
-  $('until').textContent = data.watch ? (cameraOnly ? 'Camera on until ' : 'Watching until ') + time(data.until) : 'Camera stopped';
-  $('disarm').textContent = data.paused || data.remoteWatch ? 'End session' : cameraOnly ? 'Stop camera' : 'Stop monitoring';
+  $('until').textContent = data.watch ? (cameraOnly ? 'Camera on until ' : 'Watching until ') + minutesOnly(data.until) : 'Camera stopped';
+  $('disarm').textContent = 'End session';
   $('observation').textContent = data.observation;
   const icon = $('visitIndicator');
   const state = data.watch && data.fresh && !cameraOnly ? data.visitIndicator : null;
@@ -558,8 +574,8 @@ function show(data) {
     icon.replaceChildren();
     icon.append(indicatorIcon(state));
   }
-  $('last').textContent = data.lastDetection ? 'Last dog check ' + time(data.lastDetection) + ' · Warsaw' :
-    data.last ? 'Last frame ' + time(data.last) + ' · Warsaw' : 'On your Mac, choose Prepare camera, then Standby.';
+  $('last').textContent = data.lastDetection ? 'Last dog check ' + minutesOnly(data.lastDetection) + ' · Warsaw' :
+    data.last ? 'Last frame ' + minutesOnly(data.last) + ' · Warsaw' : 'On your Mac, choose Prepare camera, then Standby.';
   if (view && (data.live !== view.id || !data.fresh)) end(false);
   $('watch').hidden = !data.watch || !!view || starting;
   $('watch').disabled = !data.fresh;
@@ -593,6 +609,7 @@ async function refresh() {
     connection(e === 401 ? 'Pairing required' : 'Offline');
     if (e !== 401) notice(e === 403 ? 'Check your Tailscale login and address.' :
       'Mac unreachable' + (lastContact ? ' · Last contact ' + lastContact : ''));
+    dismissEnd();
     status = null;
   } finally { polling = false; }
 }
@@ -624,10 +641,10 @@ function openDashboard() {
   history.replaceState(null, '', '/');
   return pairBrowser({'X-Pair-Token': match[1]});
 }
-async function control(path) {
+async function control(path, headers = {}) {
   try {
-    await request(path, path === '/standby/end' ? {'X-Standby':status.standby} : {});
-    if (path === '/disarm' || path === '/pause') end(false);
+    await request(path, headers);
+    if (path !== '/extend') end(false);
     notice();
     await refresh();
   } catch { notice('Could not update this watch. Check the current status.'); }
@@ -637,9 +654,38 @@ $('pause').onclick = () => {
   $('pause').disabled = true;
   return control('/pause');
 };
+let ending = null;
+function sameSession(data) {
+  return data && ending && !data.startingWatch && data.watch === ending.watch &&
+    data.standby === ending.standby && data.csrf === ending.csrf;
+}
+function dismissEnd() {
+  ending = null;
+  if ($('finish').open) $('finish').close();
+}
+$('finish').oncancel = dismissEnd;
+$('finishCancel').onclick = dismissEnd;
 $('disarm').onclick = () => {
-  if (confirm('End this session? Starting again will require setup on the Mac.')) return control(status.paused ? '/standby/end' : '/disarm');
+  if (!status || (!status.watch && !(status.paused && status.standby)) || status.startingWatch) return;
+  ending = status;
+  $('finishStandby').disabled = !(status.nextSessionSeconds || status.nextSessionUntil);
+  $('nextSession').textContent = status.nextSessionSeconds
+    ? 'Start a new ' + duration(status.nextSessionSeconds) + ' session with the same settings. Standby has no time limit.'
+    : status.nextSessionUntil
+      ? 'Start again with the same settings. Monitoring still ends at ' + minutesOnly(status.nextSessionUntil) + ' · Warsaw.'
+      : 'Standby is unavailable. Check your Mac.';
+  $('finish').showModal();
 };
+async function finishSession(standby) {
+  if (!sameSession(status)) return dismissEnd();
+  const {watch, paused, standby:token} = ending;
+  dismissEnd();
+  $('disarm').disabled = true;
+  if (paused) return control(standby ? '/standby/new' : '/standby/end', {'X-Standby':token});
+  return control(standby ? '/return-to-standby' : '/disarm', {'X-Watch':watch});
+}
+$('finishStandby').onclick = () => finishSession(true);
+$('finishOff').onclick = () => finishSession(false);
 const intervals = [2, 5, 10, 15, 30].map(seconds => {
   const button = document.createElement('button');
   button.textContent = seconds + 's';
@@ -801,6 +847,7 @@ $('sound').onclick = async () => {
   } catch { notice('Playback is unavailable. Try restarting the live check.'); }
 };
 function hide() {
+  dismissEnd();
   connection('Connecting');
   end();
   closePhoto();

@@ -58,7 +58,7 @@
       <div class="row" id="controls">
         <button id="extend">+30 min</button>
         <button id="pause" hidden><svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><rect x="3" y="2" width="4" height="12" rx="1"/><rect x="9" y="2" width="4" height="12" rx="1"/></svg> Pause</button>
-        <button id="disarm">Stop monitoring</button>
+        <button id="disarm">End session</button>
       </div>
       <div id="trackingRow" hidden>
         <label class="setting">
@@ -95,6 +95,15 @@
     <div id="visits"></div>
     <footer id="version"></footer>
   </div>
+  <dialog id="finish" aria-labelledby="finishTitle" aria-describedby="finishHelp">
+    <h3 id="finishTitle">End session?</h3>
+    <p id="finishHelp">Both options save this session to History and turn off the camera and microphone.</p>
+    <button id="finishStandby" class="primary" aria-describedby="nextSession">End &amp; return to standby</button>
+    <p id="nextSession"></p>
+    <button id="finishOff">End &amp; turn off</button>
+    <p>Starting again requires setup on your Mac.</p>
+    <button id="finishCancel" autofocus>Cancel</button>
+  </dialog>
   <dialog id="photo"><h3 id="caption"></h3><img alt="Couch visit" id="evidence"><button id="close">Close</button></dialog>
 </main>
 </body>

@@ -10,7 +10,10 @@ if [[ "${1:-}" == --debug ]]; then
 fi
 scripts/swift build -c "$configuration" "$@"
 bin=$(scripts/swift build -c "$configuration" --show-bin-path "$@")
-app="$PWD/.build/$name.app"
+# File providers can restore Finder metadata mid-signature in synced workspaces.
+stage=$(mktemp -d "${TMPDIR:-/tmp}/CouchWatch-build.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/$name.app"
 mkdir -p "$app/Contents/MacOS"
 mkdir -p "$app/Contents/Resources/Web"
 cp Resources/CouchWatch.icns Resources/RestingDog.svg "$app/Contents/Resources/"
@@ -25,16 +28,19 @@ install -m 755 "$bin/CouchWatch" "$app/Contents/MacOS/CouchWatch"
 if [[ "$configuration" == release ]]; then
     strip -S "$app/Contents/MacOS/CouchWatch"
 fi
-# Finder can attach metadata to a previously built app that prevents signing.
-if xattr -p com.apple.FinderInfo "$app" >/dev/null 2>&1; then
-    xattr -d com.apple.FinderInfo "$app"
-fi
+xattr -cr "$app"
 codesign --force --sign - "$app"
-# Refresh the bundle modification date when rebuilding in place.
-touch "$app"
 codesign --verify --strict --verbose "$app"
+output="$PWD/.build/$name.app"
+# Replace the generated bundle as a unit so old resources cannot linger.
+if [[ -e "$output" ]]; then mv "$output" "$stage/previous.app"; fi
+if ! mv "$app" "$output" || ! codesign --verify --verbose "$output"; then
+    if [[ -e "$output" ]]; then mv "$output" "$stage/failed.app"; fi
+    if [[ -e "$stage/previous.app" ]]; then mv "$stage/previous.app" "$output"; fi
+    exit 1
+fi
 # Make the packaged app available from Finder without a second copy.
 if [[ ! -e "$name.app" && ! -L "$name.app" ]]; then
     ln -s ".build/$name.app" "$name.app"
 fi
-echo "$app"
+echo "$output"

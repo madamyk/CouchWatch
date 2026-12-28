@@ -10,6 +10,18 @@ extension Date {
     var visitDay: String { inWarsaw(.dateTime.day().month(.abbreviated)) }
     var preciseTime: String { inWarsaw(.dateTime.hour().minute().second()) }
     var visitTime: String { visitDay + " · " + preciseTime }
+
+    func rangeTime(duration: TimeInterval) -> String {
+        duration < 300 ? preciseTime : warsaw
+    }
+
+    func sessionStamp(duration: TimeInterval) -> String {
+        visitDay + " · " + rangeTime(duration: duration)
+    }
+}
+
+extension WatchSession {
+    var menuStamp: String { start.sessionStamp(duration: (end ?? .now).timeIntervalSince(start)) }
 }
 
 extension SessionReview.Event {
@@ -103,6 +115,28 @@ struct SessionTimeline: View {
     @State private var deletingSession: WatchSession?
     @State private var sessionError: String?
 
+    private var emptyHistory: some View {
+        let hasArchive = !archived.isEmpty
+        return VStack(spacing: 12) {
+            Image(systemName: hasArchive ? "archivebox" : "clock.arrow.circlepath")
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(palette.accent)
+                .frame(width: 68, height: 68)
+                .background(palette.accent.opacity(0.10), in: Circle())
+                .accessibilityHidden(true)
+            Text(hasArchive ? "All sessions archived" : "No sessions yet")
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+            Text(hasArchive ? "Archived sessions, photos and clips are deleted after 7 days." :
+                    "Start monitoring in Camera to see visits, time by area and sound activity here.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .lineSpacing(3).frame(maxWidth: 320)
+            if hasArchive {
+                Menu("Archived sessions") { archiveItems }
+                    .fixedSize().controlSize(.large).padding(.top, 4)
+            }
+        }
+    }
+
     private var recent: [WatchSession] { sessions.filter { !$0.archived } }
     private var archived: [WatchSession] { sessions.filter(\.archived) }
     private var watch: WatchSession? { sessions.first { $0.id == selection } ?? recent.first }
@@ -112,24 +146,12 @@ struct SessionTimeline: View {
             VStack(alignment: .leading, spacing: 15) {
                 if let watch {
                     review(SessionReview(watch, visits: visits, now: context.date))
-                } else if !archived.isEmpty {
-                    ContentUnavailableView {
-                        Label("All sessions archived", systemImage: "archivebox")
-                    } description: {
-                        Text("Archived sessions, photos and clips are deleted after 7 days.")
-                    } actions: {
-                        Menu("Archived sessions") { archiveItems }.fixedSize()
-                    }
                 } else {
-                    ContentUnavailableView {
-                        Label("No sessions yet", systemImage: "clock")
-                    } description: {
-                        Text("Start a watch on this Mac to see visits and time by area.")
-                    }
+                    emptyHistory
                 }
             }
             .padding(.horizontal, 22).padding(.vertical, 16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: watch == nil ? .center : .topLeading)
             .background(palette.surface)
         }
         .onReceive(monitor.$visits) { updated in
@@ -157,7 +179,7 @@ struct SessionTimeline: View {
             Button("Delete session", role: .destructive) { update(session, action: .delete) }
             Button("Cancel", role: .cancel) {}
         } message: { session in
-            Text("This permanently removes the session started on \(session.start.visitTime) and all its visits, photos, sound events and clips.")
+            Text("This permanently removes the session started on \(session.menuStamp) and all its visits, photos, sound events and clips.")
         }
         .alert("Couldn’t update session", isPresented: Binding(get: { sessionError != nil },
             set: { if !$0 { sessionError = nil } })) {
@@ -179,7 +201,7 @@ struct SessionTimeline: View {
 
     private var archiveItems: some View {
         ForEach(archived) { session in
-            Button(session.start.visitTime) { selection = session.id }
+            Button(session.menuStamp) { selection = session.id }
         }
     }
 
@@ -188,7 +210,7 @@ struct SessionTimeline: View {
             if !recent.isEmpty {
                 Button(recent.first?.end == nil ? "Current session" : "Latest session") { selection = nil }
                 ForEach(recent.dropFirst()) { session in
-                    Button(session.start.visitTime) { selection = session.id }
+                    Button(session.menuStamp) { selection = session.id }
                 }
             }
             if !archived.isEmpty {
@@ -275,17 +297,19 @@ struct SessionTimeline: View {
         let focus = cursor.event
         HStack(spacing: 10) {
             sessionPicker(report.session)
-            Text(chart.start.visitTime + " – " + (report.session.paused ? "Paused" : report.session.end == nil ? "Now" : chart.end.preciseTime))
+            let end = report.session.paused ? "Paused" : report.session.end == nil ? "Now" : chart.end.rangeTime(duration: report.duration)
+            Text(chart.start.sessionStamp(duration: report.duration) + " – " + end)
             Text("·  " + elapsed(report.activeDuration) + (report.pauses.isEmpty ? "" : " active")).fontWeight(.semibold)
             Spacer()
             Text(chart.intervals.count == 1 ? "1 visit  ·  Warsaw time" : "\(chart.intervals.count) visits  ·  Warsaw time")
                 .foregroundStyle(.secondary)
             if report.session.end != nil { sessionActions(report.session) }
         }.monospacedDigit()
-        let columns = max(1, min(4, report.breakdown.count))
+        let categories = report.visibleCategories
+        let columns = max(1, min(4, categories.count))
         ScrollView(.horizontal, showsIndicators: true) {
             HStack(spacing: 12) {
-                ForEach(report.breakdown) { stat in
+                ForEach(categories) { stat in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 7) {
                             if let color = stat.color {
@@ -407,10 +431,24 @@ struct SessionTimeline: View {
                 }.padding()
             }
         }
-        Text(report.session.estimated ? "Earlier session · Full session duration wasn’t recorded." :
-            report.session.outside == nil ? "Earlier session · Detections outside marked areas weren’t recorded separately." :
-            "Other place means visible outside marked areas. Not detected includes gaps without a confirmed location and time with tracking off.")
-            .font(.callout).foregroundStyle(.secondary)
+        if report.session.estimated {
+            Text("Earlier session · Full session duration wasn’t recorded.")
+                .font(.callout).foregroundStyle(.secondary)
+        } else if report.session.outside == nil {
+            Text("Earlier session · Detections outside marked areas weren’t recorded separately.")
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            let notes = categories.compactMap { stat -> String? in
+                switch stat.id {
+                case "outside": "Other place means visible outside marked areas."
+                case "unknown": "Not detected includes gaps without a confirmed location and time with tracking off."
+                default: nil
+                }
+            }
+            if !notes.isEmpty {
+                Text(notes.joined(separator: " ")).font(.callout).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -499,7 +537,7 @@ private struct SessionScrubber: View {
                     Rectangle().fill(Color.primary.opacity(0.2)).frame(width: 1, height: 8)
                         .offset(x: (width - 1) * fraction, y: 50)
                 }
-                Text(chart.duration < 600 ? time.preciseTime : time.warsaw)
+                Text(time.rangeTime(duration: chart.duration))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .frame(width: 84, alignment: i == 0 ? .leading : i == 4 ? .trailing : .center)
                     .offset(x: i == 0 ? 0 : i == 4 ? width - 84 : width * fraction - 42, y: height + 5)

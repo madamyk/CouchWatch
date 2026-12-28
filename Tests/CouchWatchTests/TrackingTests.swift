@@ -221,12 +221,12 @@ final class TrackingTests: XCTestCase {
         let box = CGRect(x: 0.30, y: 0.40, width: 0.10, height: 0.20)
         let hit = DogDetection(box: box, summary: "dog", dogScore: 0.65)
         let miss = DogDetection.evaluate([])
-        let full = detector.refine(image, full: hit, closeUps: true, at: start) { _ in
+        let full = detector.refine(image, full: hit, at: start) { _ in
             XCTFail("No need to crop when the dog was already found")
             return miss
         }
         XCTAssertEqual(full.box, box)
-        let recovered = detector.refine(image, full: miss, closeUps: true, at: start + .seconds(2)) { crop in
+        let recovered = detector.refine(image, full: miss, at: start + .seconds(2)) { crop in
             XCTAssertEqual(crop.width, 360)
             XCTAssertEqual(crop.height, 360)
             return DogDetection(box: CGRect(x: 0.3, y: 0.30, width: 0.4, height: 0.4),
@@ -240,23 +240,23 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(recovered.dogScore, 0.73)
         for seconds in stride(from: 4, through: 18, by: 2) {
             var attempts = 0
-            let result = detector.refine(image, full: miss, closeUps: true, at: start + .seconds(seconds)) { _ in
+            let result = detector.refine(image, full: miss, at: start + .seconds(seconds)) { _ in
                 attempts += 1
                 return miss
             }
             XCTAssertNil(result.box, "Old boxes must never count as new sightings")
             XCTAssertEqual(attempts, seconds < 18 ? 4 : 3)
         }
-        _ = detector.refine(image, full: hit, closeUps: false, at: start + .seconds(20)) { _ in
-            XCTFail("Close-ups disabled")
+        _ = detector.refine(image, full: hit, at: start + .seconds(20)) { _ in
+            XCTFail("A full-frame hit should skip closer views")
             return miss
         }
         var attempts = 0
-        _ = detector.refine(image, full: miss, closeUps: true, at: start + .seconds(22)) { _ in
+        _ = detector.refine(image, full: miss, at: start + .seconds(22)) { _ in
             attempts += 1
             return miss
         }
-        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(attempts, 4, "A new sighting restores the last-position check")
     }
 
     @MainActor func testReacquisitionAfterFiveEmptyChecks() async throws {
@@ -306,11 +306,7 @@ final class TrackingTests: XCTestCase {
         await camera.send(image, detection: id)
         monitor.areas[0].name = "Bed"
         await monitor.arm()
-        XCTAssertTrue(camera.schedule.closeUps)
-        monitor.closeUps = false
-        XCTAssertFalse(camera.schedule.closeUps)
         XCTAssertEqual(camera.id, id)
-        XCTAssertFalse(defaults.bool(forKey: "closeUps"))
         let start = Date()
         for i in 0...1 {
             await camera.send(image, at: start.addingTimeInterval(Double(i * 2)), detection: id)

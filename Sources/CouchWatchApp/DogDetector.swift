@@ -44,13 +44,13 @@ final class DogDetector {
     private var triedCPU = false
     private var recent: (box: CGRect, time: ContinuousClock.Instant)?
 
-    func check(_ image: CGImage, buffer: CVPixelBuffer? = nil, closeUps: Bool) -> DogDetection {
+    func check(_ image: CGImage, buffer: CVPixelBuffer? = nil) -> DogDetection {
         let start = ContinuousClock.now
         let full = recognize {
             if let buffer { return VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up) }
             return VNImageRequestHandler(cgImage: image, orientation: .up)
         }
-        var result = refine(image, full: full, closeUps: closeUps, at: start) { crop in
+        var result = refine(image, full: full, at: start) { crop in
             recognize { VNImageRequestHandler(cgImage: crop, orientation: .up) }
         }
         if let box = result.box {
@@ -63,12 +63,8 @@ final class DogDetector {
     }
 
     // Remember coordinates only. Every positive result must come from the current frame.
-    func refine(_ image: CGImage, full: DogDetection, closeUps: Bool, at now: ContinuousClock.Instant,
+    func refine(_ image: CGImage, full: DogDetection, at now: ContinuousClock.Instant,
                 detect: (CGImage) -> DogDetection) -> DogDetection {
-        guard closeUps else {
-            recent = nil
-            return full
-        }
         if let last = recent, last.time.duration(to: now) > .seconds(15) { recent = nil }
         var result = full
         if full.needsCloseUp {
@@ -181,7 +177,7 @@ final class DogDetector {
         })
     }
 
-    static func testPhoto(_ url: URL, closeUps: Bool = true) -> String {
+    static func testPhoto(_ url: URL) -> String {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -191,7 +187,7 @@ final class DogDetector {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return "Could not read image"
         }
-        let result = DogDetector().check(image, closeUps: closeUps)
+        let result = DogDetector().check(image)
         return (result.box == nil ? "" : "Dog detected · ") + result.summary
     }
 }
