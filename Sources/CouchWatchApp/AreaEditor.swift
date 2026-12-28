@@ -1,0 +1,274 @@
+import SwiftUI
+import CouchWatch
+
+extension Monitor {
+    func removeArea(_ id: UUID) {
+        guard phase == .preparing, areas.count > 1 else { return }
+        areas.removeAll { $0.id == id }
+        if selectedArea == id { selectedArea = areas[0].id }
+    }
+
+    func addArea(_ seat: Seat) {
+        guard seat.valid, phase == .preparing else { return }
+        let colors = [0x82EBC4, 0xFFA769, 0x83B5FF, 0xE69DEE, 0xF5D867, 0x7CE4F3]
+        let color = colors.first { color in !areas.contains { $0.color == color } } ?? colors[areas.count % colors.count]
+        let names = Set(areas.map { $0.name.lowercased() })
+        var name = "Bed"
+        var index = areas.count + 1
+        while names.contains(name.lowercased()) { name = "Area \(index)"; index += 1 }
+        let area = WatchArea(name: name, color: color, seat: seat)
+        areas.append(area)
+        selectedArea = area.id
+        drawing = false
+    }
+}
+
+struct AreaEditor: View {
+    @ObservedObject var monitor: Monitor
+    @Environment(\.dogPalette) private var palette
+    @FocusState private var editing: UUID?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack {
+                Text("Watch areas").font(.headline)
+                Spacer()
+                if !monitor.drawing {
+                    Button {
+                        editing = nil
+                        monitor.drawing = true
+                    } label: {
+                        Image(systemName: "square.dashed").foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(monitor.image == nil)
+                    .accessibilityLabel("Draw area").help("Draw a custom rectangle")
+                }
+                Button {
+                    editing = nil
+                    if monitor.drawing {
+                        monitor.drawing = false
+                    } else {
+                        monitor.addArea(.suggested(in: monitor.areas))
+                    }
+                } label: {
+                    Label(monitor.drawing ? "Cancel" : "Add area", systemImage: monitor.drawing ? "xmark" : "plus")
+                        .foregroundStyle(palette.accent).fontWeight(.semibold)
+                }.buttonStyle(.plain).disabled(monitor.image == nil)
+            }
+            if !WatchArea.valid(monitor.areas) {
+                Text("Give every area a unique name.").foregroundStyle(.orange)
+            } else {
+                Text(monitor.drawing ? "Drag a rectangle over the new spot in the camera view." :
+                    "At least 50% of the dog’s box must be inside one area. The largest overlap wins.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 9) {
+                        ForEach($monitor.areas) { $area in
+                            let id = area.id
+                            let selected = id == monitor.selectedArea && !monitor.drawing
+                            HStack(spacing: 9) {
+                                ColorPicker("Area color", selection: Binding(
+                                    get: { Accent(area.color).color },
+                                    set: { if let color = Accent($0) { area.color = color.value } }
+                                ), supportsOpacity: false).labelsHidden().help("Choose area color")
+                                TextField("Area name", text: Binding(get: { area.name },
+                                    set: { area.name = String($0.prefix(24)) }))
+                                    .textFieldStyle(.plain).fontWeight(.medium)
+                                    .focused($editing, equals: area.id)
+                                    .onSubmit { editing = nil }
+                                if monitor.areas.count > 1 {
+                                    Button {
+                                        editing = nil
+                                        monitor.removeArea(id)
+                                    } label: { Image(systemName: "trash") }
+                                    .buttonStyle(.borderless).foregroundStyle(.secondary)
+                                    .accessibilityLabel("Remove " + area.name)
+                                }
+                            }
+                            .padding(12)
+                            .background(selected ? palette.accent.opacity(0.10) : palette.subtle, in: RoundedRectangle(cornerRadius: 11))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 11).strokeBorder(selected ? palette.accent.opacity(0.5) : .clear)
+                                    .allowsHitTesting(false)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture { select(id) }
+                            .id(id)
+                        }
+                    }
+                }
+                .onChange(of: monitor.selectedArea) { _, id in reader.scrollTo(id) }
+            }
+        }
+        .padding(.bottom, 16)
+        .onChange(of: editing) { _, id in if let id { select(id) } }
+    }
+
+    private func select(_ id: UUID) {
+        guard monitor.areas.contains(where: { $0.id == id }) else { return }
+        monitor.selectedArea = id
+        monitor.drawing = false
+    }
+}
+
+// Reflection is its own inverse. Keep all stored geometry in camera coordinates,
+// mapping only the displayed shapes and the incoming pointer gestures.
+struct PreviewTransform {
+    let mirrored: Bool
+
+    func point(_ point: CGPoint, width: CGFloat = 1) -> CGPoint {
+        mirrored ? CGPoint(x: width - point.x, y: point.y) : point
+    }
+
+    func translation(_ delta: CGSize) -> CGSize {
+        mirrored ? CGSize(width: -delta.width, height: delta.height) : delta
+    }
+
+    func box(_ rect: CGRect) -> CGRect {
+        mirrored ? CGRect(x: 1 - rect.maxX, y: rect.minY, width: rect.width, height: rect.height) : rect
+    }
+}
+
+struct AreaOverlay: View {
+    @ObservedObject var monitor: Monitor
+    let transform: PreviewTransform
+    @State private var draft: CGRect?
+    @State private var moving: Seat?
+    @Environment(\.dogPalette) private var palette
+    private var editing: Bool { monitor.phase == .preparing && !monitor.startingApprovedWatch }
+    private let space = "areaCanvas"
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            ZStack(alignment: .topLeading) {
+                ForEach($monitor.areas) { $area in
+                    region($area, size: size)
+                        .zIndex(monitor.selectedArea == area.id ? 1 : 0)
+                }
+                if let dog = monitor.dog, let check = monitor.lastDetection, Date().timeIntervalSince(check) < 3 {
+                    dogBox(transform.box(dog), size: size).allowsHitTesting(false).zIndex(2)
+                }
+                if editing && monitor.drawing {
+                    Rectangle().fill(.black.opacity(0.12)).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(space))
+                            .onChanged { drag in draft = rect(drag, size) }
+                            .onEnded { drag in
+                                draft = nil
+                                let start = transform.point(drag.startLocation, width: size.width)
+                                let end = transform.point(drag.location, width: size.width)
+                                monitor.addArea(Seat.drawing(from: start, to: end, in: size))
+                            })
+                        .zIndex(3)
+                    if let draft {
+                        Rectangle().fill(palette.fill.opacity(0.26))
+                            .overlay { Rectangle().stroke(palette.fill, style: StrokeStyle(lineWidth: 2, dash: [6,4])) }
+                            .frame(width: draft.width, height: draft.height).position(x: draft.midX, y: draft.midY)
+                            .allowsHitTesting(false).zIndex(4)
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .coordinateSpace(name: space)
+            .onChange(of: monitor.drawing) { _, _ in draft = nil }
+        }
+    }
+
+    private func rect(_ drag: DragGesture.Value, _ size: CGSize) -> CGRect {
+        let x = min(size.width, max(0, drag.location.x)), y = min(size.height, max(0, drag.location.y))
+        return CGRect(x: min(x, drag.startLocation.x), y: min(y, drag.startLocation.y),
+                      width: abs(x - drag.startLocation.x), height: abs(y - drag.startLocation.y))
+    }
+
+    @ViewBuilder private func region(_ binding: Binding<WatchArea>, size: CGSize) -> some View {
+        let area = binding.wrappedValue
+        let color = Accent(area.color)
+        let points = area.seat.corners.map { point in
+            let displayed = transform.point(point)
+            return CGPoint(x: displayed.x * size.width, y: displayed.y * size.height)
+        }
+        let path = Path { p in p.addLines(points); p.closeSubpath() }
+        let active = editing && area.id == monitor.selectedArea
+        path.fill(color.color.opacity(editing ? (active ? 0.32 : 0.21) : 0.08))
+            .contentShape(path)
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
+                .onChanged { drag in
+                    if moving == nil { moving = area.seat; monitor.selectedArea = area.id }
+                    if let moving {
+                        let delta = transform.translation(drag.translation)
+                        binding.wrappedValue.seat = moving.moved(x: delta.width / size.width,
+                                                               y: delta.height / size.height)
+                    }
+                }.onEnded { _ in moving = nil })
+            .allowsHitTesting(editing)
+        path.stroke(color.foreground.opacity(0.65), lineWidth: active ? 4 : 3).allowsHitTesting(false)
+        path.stroke(color.color, lineWidth: active ? 2.5 : 1.5).allowsHitTesting(false)
+        let bounds = path.boundingRect
+        let labelY = min(bounds.midY, (points[0].y + points[1].y) / 2 + 25)
+        Text(area.name).font(.caption.bold()).lineLimit(1).foregroundStyle(color.foreground)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(color.color, in: Capsule())
+            .frame(maxWidth: 140)
+            .position(x: min(size.width - 70, max(70, bounds.midX)), y: min(size.height - 14, max(14, labelY)))
+            .allowsHitTesting(false)
+        if active {
+            ForEach(points.indices, id: \.self) { i in
+                let a = points[i], b = points[(i + 1) % points.count]
+                let length = hypot(b.x - a.x, b.y - a.y)
+                Capsule().fill(color.color).overlay(Capsule().stroke(color.foreground, lineWidth: 1.5))
+                    .shadow(radius: 1).frame(width: min(22, length * 0.4), height: 7)
+                    .frame(width: length, height: 18).contentShape(Rectangle())
+                    .rotationEffect(.radians(atan2(b.y - a.y, b.x - a.x)))
+                    .position(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
+                        .onChanged { drag in
+                            if moving == nil { moving = area.seat }
+                            let delta = transform.translation(drag.translation)
+                            if let seat = moving?.resizing(edge: i, by: delta, in: size) {
+                                binding.wrappedValue.seat = seat
+                            }
+                        }.onEnded { _ in moving = nil })
+                    .accessibilityLabel("\(area.name) edge \(i + 1)")
+            }
+            ForEach(points.indices, id: \.self) { i in
+                Circle().fill(color.color).overlay(Circle().stroke(color.foreground, lineWidth: 2))
+                    .shadow(radius: 2).frame(width: 14, height: 14)
+                    .padding(7).contentShape(Rectangle()).position(points[i])
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(space)).onChanged { drag in
+                        let target = transform.point(drag.location, width: size.width)
+                        binding.wrappedValue.seat = binding.wrappedValue.seat.resizing(corner: i, to: target, in: size)
+                    }).accessibilityLabel("\(area.name) corner \(i+1)")
+            }
+        }
+    }
+
+    @ViewBuilder private func dogBox(_ dog: CGRect, size: CGSize) -> some View {
+        let match = monitor.areaMatch
+        let tint: Color = match.area == nil ? .yellow : .green
+        RoundedRectangle(cornerRadius: 6).stroke(tint, style: StrokeStyle(lineWidth: 2, dash: [7,4]))
+            .frame(width: dog.width * size.width, height: dog.height * size.height)
+            .position(x: dog.midX * size.width, y: dog.midY * size.height)
+        let top = dog.minY * size.height
+        let y = top > 28 ? top - 14 : min(size.height - 13, dog.maxY * size.height + 14)
+        let width = min(size.width, 240)
+        HStack(spacing: 5) {
+            if let score = monitor.dogScore {
+                Text("Dog \(score.formatted(.percent.precision(.fractionLength(1))))").fixedSize()
+                Text("·")
+            }
+            if let best = match.best {
+                Text("\(match.percent)% in \(best.name)").foregroundStyle(tint).lineLimit(1)
+            } else {
+                Text("0% overlap").foregroundStyle(tint)
+            }
+        }
+        .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(.black.opacity(0.82), in: Capsule())
+        .frame(maxWidth: width)
+        .position(x: min(size.width - width / 2, max(width / 2, dog.midX * size.width)), y: y)
+    }
+}

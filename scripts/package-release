@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/build-app "$@"
+app=.build/CouchWatch.app
+version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
+arch=$(lipo -archs "$app/Contents/MacOS/CouchWatch" | tr ' ' '-')
+name="CouchWatch-v${version}-$arch.zip"
+mkdir -p dist
+# Synced project folders can add Finder metadata to a freshly extracted app.
+# Check the archived signature in a clean local directory.
+stage=$(mktemp -d "${TMPDIR:-/tmp}/CouchWatch-package.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+ditto -c -k --norsrc --noextattr --keepParent "$app" "$stage/$name"
+ditto -x -k "$stage/$name" "$stage/check"
+codesign --verify --strict --verbose "$stage/check/CouchWatch.app"
+mv "$stage/$name" "dist/$name"
+(cd dist && shasum -a 256 "$name" > "$name.sha256" && shasum -a 256 -c "$name.sha256")
+echo "$PWD/dist/$name"

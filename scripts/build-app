@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+configuration=release
+name=CouchWatch
+if [[ "${1:-}" == --debug ]]; then
+    configuration=debug
+    name=CouchWatchDebug
+    shift
+fi
+scripts/swift build -c "$configuration" "$@"
+bin=$(scripts/swift build -c "$configuration" --show-bin-path "$@")
+app="$PWD/.build/$name.app"
+mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/Resources/Web"
+cp Resources/CouchWatch.icns Resources/RestingDog.svg "$app/Contents/Resources/"
+cp Resources/Web/{index.html,style.css,app.js,apple-touch-icon.png,walking-dog.svg} "$app/Contents/Resources/Web/"
+plutil -lint Resources/Info.plist
+cp Resources/Info.plist "$app/Contents/Info.plist"
+if [[ "$configuration" == debug ]]; then
+    plutil -replace CFBundleIdentifier -string local.dogcam.CouchWatch.Debug "$app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string "CouchWatch Debug" "$app/Contents/Info.plist"
+fi
+install -m 755 "$bin/CouchWatch" "$app/Contents/MacOS/CouchWatch"
+if [[ "$configuration" == release ]]; then
+    strip -S "$app/Contents/MacOS/CouchWatch"
+fi
+# Finder can attach metadata to a previously built app that prevents signing.
+if xattr -p com.apple.FinderInfo "$app" >/dev/null 2>&1; then
+    xattr -d com.apple.FinderInfo "$app"
+fi
+codesign --force --sign - "$app"
+# Refresh the bundle modification date when rebuilding in place.
+touch "$app"
+codesign --verify --strict --verbose "$app"
+# Make the packaged app available from Finder without a second copy.
+if [[ ! -e "$name.app" && ! -L "$name.app" ]]; then
+    ln -s ".build/$name.app" "$name.app"
+fi
+echo "$app"

@@ -1,0 +1,624 @@
+import CoreGraphics
+import Network
+@testable import CouchWatch
+import XCTest
+@testable import CouchWatchApp
+
+final class AccessTests: XCTestCase {
+    let host = "mac.example.ts.net"
+    let login = "owner@example.com"
+
+    private func request(_ method: String, _ path: String, _ headers: [String:String] = [:]) -> Request {
+        var fields = ["Host":host, "Tailscale-User-Login":login, "Origin":"https://" + host]
+        fields.merge(headers) { _, value in value }
+        let text = "\(method) \(path) HTTP/1.1\r\n" + fields.map { "\($0): \($1)\r\n" }.joined() + "\r\n"
+        return Request(Data(text.utf8))!
+    }
+
+    @MainActor func testLocalPauseAndPhoneSettingsRespectMacPermissions() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let sounds = SimulatedSounds()
+        var authorized = false
+        let remote = Remote(access: Access(host: host, login: login), checkAudioAuthorization: { authorized })
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera,
+            remote: remote, requestMicrophone: { XCTFail("No remote permission prompts"); return false },
+            makeDogSoundSource: { sounds })
+        defer { monitor.stop() }
+        remote.issueCode()
+        let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
+        let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        var headers = ["Cookie":cookie, "X-CSRF":try XCTUnwrap(remote.access?.csrf)]
+        func status() throws -> [String:Any] {
+            let response = remote.respond(request("GET", "/status", headers))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: response.data) as? [String:Any])
+        }
+        func sound(_ detector: String, _ enabled: String) -> Int {
+            var fields = headers
+            fields["X-Detector"] = detector
+            fields["X-Enabled"] = enabled
+            return remote.respond(request("POST", "/sound-detection", fields)).status
+        }
+        monitor.minutes = 360
+        try await camera.preparePreview(monitor)
+        await monitor.arm()
+        let watch = try XCTUnwrap(monitor.sessions.first?.id)
+        let deadline = try XCTUnwrap(status()["until"] as? Double)
+        let image = try XCTUnwrap(monitor.image)
+        headers["X-Watch"] = monitor.watchID
+        XCTAssertEqual(try status()["microphoneAuthorized"] as? Bool, false)
+        XCTAssertEqual(sound("barks", "on"), 409)
+        XCTAssertFalse(monitor.soundEnabled)
+        XCTAssertEqual(sounds.starts, 0)
+        authorized = true
+        XCTAssertEqual(sound("invalid", "on"), 400)
+        XCTAssertEqual(sound("whimpers", "invalid"), 400)
+        XCTAssertEqual(sound("barks", "on"), 204)
+        XCTAssertEqual(sound("whimpers", "on"), 204)
+        XCTAssertEqual(sounds.starts, 1)
+        XCTAssertTrue(monitor.detectBarks && monitor.detectWhimpersAndHowls)
+        XCTAssertEqual(try status()["barks"] as? Bool, true)
+        XCTAssertFalse(defaults.bool(forKey:"detectBarks"))
+        headers["X-Tracking"] = "15"
+        XCTAssertEqual(remote.respond(request("POST", "/tracking", headers)).status, 204)
+        XCTAssertEqual(camera.schedule.interval, .fifteen)
+        XCTAssertTrue(monitor.pause())
+        XCTAssertFalse(monitor.pause())
+        XCTAssertEqual(sounds.stops, 1)
+        XCTAssertNil(camera.receive)
+        XCTAssertNil(try status()["standby"])
+        XCTAssertTrue(monitor.paused)
+        XCTAssertFalse(monitor.startFromPhone())
+        XCTAssertEqual(sound("barks", "off"), 409)
+        monitor.resumeOnMac()
+        monitor.resumeOnMac()
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertEqual(monitor.sessions.map { $0.id }, [watch])
+        XCTAssertEqual(monitor.sessions.first?.pauses.count, 1)
+        XCTAssertEqual(camera.schedule.interval, .fifteen)
+        XCTAssertEqual(try XCTUnwrap(status()["until"] as? Double), deadline, accuracy: 1.1)
+        XCTAssertFalse(monitor.remoteWatch)
+        XCTAssertFalse(monitor.canExtend)
+        XCTAssertFalse(monitor.pauseFromPhone())
+        XCTAssertEqual(sounds.starts, 2)
+        XCTAssertEqual(sound("barks", "off"), 409)
+        headers["X-Watch"] = monitor.watchID
+        authorized = false
+        XCTAssertEqual(sound("barks", "off"), 204)
+        XCTAssertEqual(sound("whimpers", "off"), 204)
+        XCTAssertEqual(sounds.stops, 2)
+        XCTAssertEqual(sound("barks", "on"), 409)
+        authorized = true
+        XCTAssertEqual(sound("whimpers", "on"), 204)
+        monitor.stop()
+        XCTAssertFalse(monitor.soundEnabled)
+        XCTAssertFalse(monitor.paused)
+        XCTAssertNil(monitor.standby)
+    }
+
+    @MainActor func testSoundMediaRequiresPairingAndVisibleSession() throws {
+        let db = try History(path: ":memory:")
+        let start = Date().addingTimeInterval(-90)
+        let watch = WatchSession(start: start, areas: [.couch])
+        try db.begin(watch)
+        try db.recordSound(.init(kind: .bark, time: start), session: watch.id)
+        let photo = try XCTUnwrap(db.saveBarkPhoto(session: watch.id, episode: start, captured: start, jpeg: Data([4])))
+        let bytes = Data([1, 2, 3])
+        let clip = try XCTUnwrap(db.saveSoundClip(session: watch.id, episode: start, wav: bytes))
+        XCTAssertNil(try db.saveSoundClip(session: watch.id, episode: start, wav: bytes))
+        try db.record([], session: watch.id, at: start.addingTimeInterval(40), ending: true)
+        let remote = Remote(access: Access(host:host, login:login))
+        let monitor = Monitor(history: db, camera: SimulatedCamera(), remote: remote)
+        let media = ["/sound-clip/" + clip.uuidString, "/bark-photo/" + photo.id.uuidString]
+        remote.issueCode()
+        let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
+        let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        func check(_ expected: Int) {
+            for path in media {
+                XCTAssertEqual(remote.respond(request("GET", path)).status, 401)
+                XCTAssertEqual(remote.respond(request("GET", path, ["Cookie":cookie])).status, expected)
+            }
+        }
+        check(200)
+        let range = remote.respond(request("GET", media[0], ["Cookie":cookie, "Range":"bytes=0-1"]))
+        XCTAssertEqual(range.status, 206)
+        XCTAssertEqual(range.data, Data([1,2]))
+        XCTAssertEqual(range.type, "audio/wav")
+        XCTAssertNil(try db.soundClip(clip, now: start.addingTimeInterval(40 + 86400)))
+        try monitor.updateSession(watch.id, action: .archive)
+        check(404)
+        XCTAssertEqual(monitor.soundClip(clip, includeArchived: true), bytes)
+        XCTAssertNil(try db.soundClip(clip, includeArchived: true, now: Date().addingTimeInterval(7 * 86400 + 1)))
+        try monitor.updateSession(watch.id, action: .restore)
+        check(200)
+        try monitor.updateSession(watch.id, action: .delete)
+        check(404)
+        XCTAssertNil(monitor.soundClip(clip, includeArchived: true))
+    }
+
+    @MainActor func testSavedSoundChoiceChecksPermissionAtSetupAndBeforeBothStarts() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "detectWhimpersAndHowls")
+        let camera = SimulatedCamera()
+        let remote = Remote(access: Access(host: host, login: login))
+        remote.issueCode()
+        let result = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
+        XCTAssertEqual(result.status, 204)
+        var requests = 0
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera,
+                              remote: remote, requestMicrophone: {
+                                  requests += 1
+                                  return requests >= 4
+                              })
+        defer { monitor.stop() }
+        try await camera.preparePreview(monitor)
+        XCTAssertEqual(camera.accessRequests, 1)
+        XCTAssertEqual(requests, 1)
+        XCTAssertTrue(monitor.microphoneDenied)
+        XCTAssertNotNil(monitor.soundIssue)
+        XCTAssertFalse(monitor.soundListening)
+        await monitor.arm()
+        XCTAssertEqual(requests, 2)
+        XCTAssertTrue(monitor.microphoneDenied)
+        XCTAssertEqual(monitor.phase, .preparing)
+        XCTAssertTrue(monitor.sessions.isEmpty)
+        await monitor.enableStandby()
+        XCTAssertEqual(requests, 3)
+        XCTAssertNil(monitor.standby)
+        XCTAssertNotNil(camera.receive)
+        await monitor.enableStandby()
+        XCTAssertEqual(requests, 4)
+        XCTAssertNotNil(monitor.standby)
+        XCTAssertNil(camera.receive)
+        XCTAssertFalse(monitor.soundListening)
+        XCTAssertFalse(monitor.microphoneDenied)
+        monitor.stop()
+        try await camera.preparePreview(monitor)
+        await monitor.setSoundDetection(.detectWhimpersAndHowls, enabled: false)
+        await monitor.arm()
+        XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertFalse(monitor.pauseFromPhone())
+        XCTAssertEqual(requests, 5)
+    }
+
+    @MainActor func testDeadlineExpiresBeforeRemoteCameraDeliversFirstFrame() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let remote = Remote(access: Access(host: host, login: login))
+        remote.issueCode()
+        let result = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
+        XCTAssertEqual(result.status, 204)
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera, remote: remote)
+        defer { monitor.stop() }
+        try await camera.preparePreview(monitor)
+        let image = try XCTUnwrap(monitor.image)
+        monitor.stopAt = Date().addingTimeInterval(0.3)
+        await monitor.enableStandby()
+        XCTAssertTrue(monitor.startFromPhone())
+        try await Task.sleep(for: .milliseconds(350))
+        await camera.send(image, detection: camera.id)
+        monitor.tick()
+        XCTAssertTrue(monitor.sessions.isEmpty)
+        XCTAssertNil(monitor.standby)
+        XCTAssertNil(camera.receive)
+    }
+
+    @MainActor func testOneTapStandbyRequiresMacGrantAndFreshFrame() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "detectBarks")
+        let camera = SimulatedCamera()
+        let remote = Remote(access: Access(host: host, login: login))
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera, remote: remote, requestMicrophone: { true })
+        defer { monitor.stop() }
+        monitor.minutes = 15
+        try await camera.preparePreview(monitor)
+        await monitor.setSoundDetection(.detectBarks, enabled: false)
+        await monitor.enableStandby()
+        XCTAssertNil(monitor.standby)
+        remote.issueCode()
+        let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
+        let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        var headers = ["Cookie":cookie, "X-CSRF":try XCTUnwrap(remote.access?.csrf)]
+        func status() throws -> [String:Any] {
+            let response = remote.respond(request("GET", "/status", headers))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: response.data) as? [String:Any])
+        }
+        func post(_ action: String) -> Int { remote.respond(request("POST", "/standby/" + action, headers)).status }
+        func preview() -> Response { remote.respond(request("GET", "/standby/preview", headers)) }
+        XCTAssertNil(try status()["standby"])
+        XCTAssertEqual(post("start"), 409)
+        monitor.areas[0].name = ""
+        await monitor.enableStandby()
+        XCTAssertNil(monitor.standby)
+        monitor.areas[0].name = "  Sofa  "
+        monitor.addArea(.suggested(in: monitor.areas))
+        monitor.detectionInterval = .ten
+        XCTAssertEqual(camera.schedule.interval, .ten)
+        XCTAssertEqual(defaults.integer(forKey: "detectionIntervalSeconds"), 10)
+        let staleCallback = camera.receive
+        await monitor.enableStandby()
+        XCTAssertEqual(monitor.phase, .idle)
+        XCTAssertNil(monitor.image)
+        XCTAssertFalse(monitor.soundEnabled)
+        XCTAssertFalse(monitor.soundListening)
+        XCTAssertTrue(monitor.sessions.isEmpty)
+        staleCallback?(.failure(CocoaError(.fileReadUnknown)))
+        await Task.yield()
+        XCTAssertNil(camera.receive)
+        XCTAssertNil(remote.live)
+        let token = try XCTUnwrap(status()["standby"] as? String)
+        headers["X-Standby"] = "stale"
+        XCTAssertEqual(post("start"), 409)
+        headers["X-Standby"] = token
+        XCTAssertEqual(preview().status, 404)
+        XCTAssertEqual(post("prepare"), 404)
+        XCTAssertEqual(remote.respond(request("POST", "/standby/start", ["Cookie":cookie, "X-Standby":token])).status, 401)
+        XCTAssertNil(try status()["outlines"])
+        headers["X-Outlines"] = "[]"
+        XCTAssertEqual(post("start"), 409)
+        headers["X-Outlines"] = nil
+        headers["X-Minutes"] = "300"
+        XCTAssertEqual(post("start"), 409)
+        headers["X-Minutes"] = nil
+        XCTAssertNil(camera.receive)
+        XCTAssertEqual(post("start"), 204)
+        XCTAssertEqual(post("start"), 409)
+        XCTAssertEqual(try status()["startingWatch"] as? Bool, true)
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let image = try XCTUnwrap(CGContext(data: nil, width: 48, height: 32, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
+        await camera.send(image, at: Date().addingTimeInterval(-4), detection: camera.id)
+        XCTAssertTrue(monitor.sessions.isEmpty)
+        await camera.send(image, detection: camera.id)
+        XCTAssertTrue(monitor.fresh)
+        XCTAssertEqual(monitor.areas.first?.name, "Sofa")
+        XCTAssertFalse(monitor.soundEnabled)
+        XCTAssertEqual(try status()["soundEnabled"] as? Bool, false)
+        XCTAssertEqual(monitor.sessions.count, 1)
+        XCTAssertEqual(camera.schedule.interval, .ten)
+        XCTAssertEqual(monitor.sessions.first?.areas.map(\.name), ["Sofa", "Bed"])
+        XCTAssertLessThanOrEqual(monitor.countdown, 900)
+        XCTAssertFalse(monitor.canExtend)
+        XCTAssertEqual(monitor.phase, .armed)
+        let savedData = try XCTUnwrap(defaults.data(forKey: "areas.seat.test.48x32"))
+        let saved = try JSONDecoder().decode([WatchArea].self, from: savedData)
+        XCTAssertEqual(saved.first?.name, "Sofa")
+        XCTAssertEqual(saved, monitor.sessions.first?.areas)
+        XCTAssertNil(monitor.standby)
+        XCTAssertNil(remote.live)
+        XCTAssertEqual(post("start"), 409)
+        let originalSession = try XCTUnwrap(monitor.sessions.first?.id)
+        let firstWatch = monitor.watchID
+        let deadline = try XCTUnwrap(status()["until"] as? Double)
+        func pause() -> Int { remote.respond(request("POST", "/pause", headers)).status }
+        XCTAssertEqual(pause(), 409)
+        headers["X-Watch"] = firstWatch
+        XCTAssertEqual(pause(), 204)
+        XCTAssertEqual(pause(), 409)
+        XCTAssertNil(camera.receive)
+        XCTAssertNil(monitor.image)
+        XCTAssertFalse(monitor.soundListening)
+        XCTAssertTrue(monitor.paused)
+        XCTAssertTrue(try XCTUnwrap(status()["paused"] as? Bool))
+        XCTAssertEqual(post("start"), 409)
+        headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
+        XCTAssertEqual(post("start"), 204)
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertFalse(monitor.paused)
+        XCTAssertEqual(monitor.sessions.map { $0.id }, [originalSession])
+        XCTAssertEqual(monitor.sessions.first?.pauses.count, 1)
+        XCTAssertNotNil(monitor.sessions.first?.pauses.first?.end)
+        XCTAssertEqual(try XCTUnwrap(status()["until"] as? Double), deadline, accuracy: 1.1)
+        XCTAssertNotEqual(monitor.watchID, firstWatch)
+        XCTAssertEqual(pause(), 409)
+        headers["X-Watch"] = monitor.watchID
+        XCTAssertTrue(monitor.pause())
+        XCTAssertNotNil(try status()["standby"])
+        monitor.resumeOnMac()
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertTrue(monitor.remoteWatch)
+        XCTAssertEqual(monitor.sessions.first?.id, originalSession)
+        headers["X-Watch"] = monitor.watchID
+        XCTAssertEqual(pause(), 204)
+        XCTAssertEqual(post("end"), 409)
+        headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
+        XCTAssertEqual(post("end"), 204)
+        XCTAssertNil(monitor.standby)
+        XCTAssertNotNil(monitor.sessions.first?.end)
+        XCTAssertEqual(monitor.sessions.first?.pauses.count, 3)
+        XCTAssertFalse(monitor.detectBarks)
+        XCTAssertFalse(defaults.bool(forKey: "detectBarks"))
+        XCTAssertEqual(post("start"), 409)
+        await monitor.enableStandby()
+        XCTAssertNil(monitor.standby)
+        try await camera.preparePreview(monitor)
+        await monitor.enableStandby()
+        XCTAssertNotNil(monitor.standby)
+        headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
+        XCTAssertEqual(post("start"), 204)
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let wrongSize = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
+        await camera.send(wrongSize, detection: camera.id)
+        XCTAssertNil(monitor.standby)
+        XCTAssertNil(camera.receive)
+        XCTAssertEqual(monitor.sessions.count, 1)
+        try await camera.preparePreview(monitor)
+        await monitor.enableStandby()
+        headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
+        XCTAssertEqual(post("start"), 204)
+        remote.disable()
+        XCTAssertNil(monitor.standby)
+        XCTAssertNil(camera.receive)
+    }
+
+    func testHostIdentityAndPairing() throws {
+        XCTAssertNil(Access(host: "localhost", login: login))
+        XCTAssertNil(Access(host: host + "/a", login: login))
+        XCTAssertNil(Access(host: host, login: ""))
+        var access = try XCTUnwrap(Access(host: host, login: login))
+        access.issue()
+        let code = try XCTUnwrap(access.code)
+        for override in [["Host":"elsewhere.ts.net"], ["Tailscale-User-Login":"someone"],
+                         ["Origin":"https://other.example"], ["Origin":"null"]] {
+            var fields = override
+            fields["X-Pair-Code"] = code
+            XCTAssertEqual(access.pair(request("POST", "/pair", fields)).status, 403)
+        }
+        let pair = request("POST", "/pair", ["X-Pair-Code":code])
+        let result = access.pair(pair)
+        XCTAssertEqual(result.status, 204)
+        XCTAssertEqual(access.pair(pair).status, 403)
+        let header = try XCTUnwrap(result.fields["Set-Cookie"])
+        XCTAssertTrue(header.contains("Path=/; Secure; HttpOnly; SameSite=Strict"))
+        let cookie = header.components(separatedBy: ";")[0]
+        for path in ["/status", "/media/id/master.m3u8", "/media/id/video/1.m4s", "/photo/id"] {
+            XCTAssertFalse(access.authorized(request("GET", path)))
+            XCTAssertTrue(access.authorized(request("GET", path, ["Cookie":cookie])))
+            XCTAssertFalse(access.authorized(request("GET", path, ["Cookie":cookie, "Tailscale-User-Login":""])))
+        }
+        let csrf = try XCTUnwrap(access.csrf)
+        XCTAssertFalse(access.authorized(request("POST", "/disarm", ["Cookie":cookie])))
+        XCTAssertFalse(access.authorized(request("POST", "/live", ["Cookie":cookie, "X-CSRF":csrf,"Origin":""])))
+        XCTAssertTrue(access.authorized(request("POST", "/renew", ["Cookie":cookie, "X-CSRF":csrf])))
+        access.issue()
+        XCTAssertEqual(access.pair(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(access.code)])).status, 204)
+        XCTAssertFalse(access.authorized(request("GET", "/status", ["Cookie":cookie])))
+    }
+
+    func testQRPairingIsSingleUseAndBoundToTheSameAccount() throws {
+        var access = try XCTUnwrap(Access(host: host, login: login))
+        let start = ContinuousClock.now
+        access.issue(now: start)
+        let url = try XCTUnwrap(URL(string: try XCTUnwrap(access.pairingURL)))
+        XCTAssertNil(url.query)
+        let fragment = try XCTUnwrap(url.fragment)
+        XCTAssertTrue(fragment.hasPrefix("pair="))
+        let token = String(fragment.dropFirst(5))
+        XCTAssertEqual(token.count, 43)
+        let scan = request("POST", "/pair", ["X-Pair-Token": token])
+        XCTAssertEqual(access.pair(request("POST", "/pair")).status, 403)
+        XCTAssertEqual(access.pair(request("POST", "/pair",
+            ["X-Pair-Token":token, "Tailscale-User-Login":"other"])).status, 403)
+        XCTAssertEqual(access.pair(scan).status, 204)
+        XCTAssertNil(access.code)
+        XCTAssertNil(access.pairingURL)
+        XCTAssertEqual(access.pair(scan).status, 403)
+        access.issue(now: start)
+        XCTAssertEqual(access.pair(scan).status, 403)
+        access.expire(now: start + .seconds(121))
+        XCTAssertNil(access.pairingURL)
+    }
+
+    func testCodeExpiresAndLocksOut() throws {
+        let start = ContinuousClock.now
+        var access = try XCTUnwrap(Access(host: host, login: login))
+        access.issue(now: start)
+        let pair = request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(access.code)])
+        XCTAssertEqual(access.pair(pair, now: start + .seconds(120)).status, 403)
+        access.issue()
+        let correct = request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(access.code)])
+        for _ in 1...5 { XCTAssertEqual(access.pair(request("POST", "/pair", ["X-Pair-Code":"0"])).status, 403) }
+        XCTAssertEqual(access.pair(correct).status, 403)
+    }
+
+    func testLeaseExpiryAndReplacement() {
+        let start = ContinuousClock.now
+        let first = Lease(now: start)
+        XCTAssertTrue(first.renew(first.id, at: start + .seconds(5)))
+        let next = Lease(now: start)
+        XCTAssertFalse(first.renew(next.id, at: start + .seconds(10)))
+        XCTAssertTrue(first.valid(at: start + .seconds(19)))
+        XCTAssertFalse(first.valid(at: start + .seconds(20)))
+        XCTAssertFalse(first.renew(first.id, at: start + .seconds(20)))
+        next.revoke()
+        XCTAssertFalse(next.valid())
+        XCTAssertFalse(next.renew(next.id))
+    }
+
+    func testHTTPFramingAndRanges() throws {
+        for field in ["Content-Length: 1", "Host: bad", "Transfer-Encoding: chunked", " Content-Length: 0"] {
+            XCTAssertNil(Request(Data("GET / HTTP/1.1\r\nHost: local\r\n\(field)\r\n\r\n".utf8)))
+        }
+        let response = Response(200, Data([1,2,3,4]), "video/mp4")
+        XCTAssertEqual(response.ranged("bytes=1-2").data, Data([2,3]))
+        XCTAssertEqual(response.ranged("bytes=2-").status, 206)
+        XCTAssertEqual(response.ranged("bytes=-1").data, Data([4]))
+        XCTAssertEqual(response.ranged("bytes=8-9").status, 416)
+        let head = String(decoding: response.bytes(head: true), as: UTF8.self)
+        XCTAssertTrue(head.contains("Cache-Control: no-store"))
+        XCTAssertTrue(head.hasSuffix("\r\n\r\n"))
+    }
+
+    @MainActor func testLoopback() async throws {
+        let server = try LoopbackServer(port: .any) { request in
+            Response(200, Data(request.path.utf8))
+        }
+        defer { server.stop() }
+        let opened = expectation(description: "Listener started")
+        server.start { _ in opened.fulfill() }
+        await fulfillment(of: [opened], timeout: 4)
+        let port = try XCTUnwrap(server.port)
+        let url = URL(string: "http://127.0.0.1:\(port.rawValue)/probe")!
+        do {
+            let (data, response) = try await URLSession(configuration: .ephemeral).data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            XCTAssertEqual(data, Data("/probe".utf8))
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == EPERM {
+            throw XCTSkip("This process cannot initiate loopback connections (EPERM)")
+        }
+    }
+
+    @MainActor func testDashboardFlow() async throws {
+        let remote = Remote(access: Access(host: host, login: login), makeView: { LiveCapture(allowAudio: false) })
+        let watch = SimulatedWatch()
+        watch.remote = remote
+        remote.monitor = watch
+        remote.issueCode()
+        let code = try XCTUnwrap(remote.access?.code)
+        let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":code]))
+        let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        var headers = ["Cookie":cookie]
+        func get(_ path: String) -> Response { remote.respond(request("GET", path, headers)) }
+        func post(_ path: String) -> Response { remote.respond(request("POST", path, headers)) }
+        for path in ["/status", "/photo/id", "/media/id/still.jpg", "/media/id/video/1.m4s"] {
+            XCTAssertEqual(remote.respond(request("GET", path)).status, 401)
+        }
+        let status = try XCTUnwrap(JSONSerialization.jsonObject(with: get("/status").data) as? [String:Any])
+        XCTAssertNil(remote.live)
+        XCTAssertEqual(status["tracking"] as? Bool, true)
+        XCTAssertNil(status["visitIndicator"])
+        XCTAssertEqual(status["dogName"] as? String, "Francis")
+        let visits = try XCTUnwrap(status["visits"] as? [[String: Any]])
+        XCTAssertEqual(visits.count, 1)
+        XCTAssertEqual(visits.first?["entryTitle"] as? String, "Entered Couch")
+        XCTAssertEqual(visits.first?["outcome"] as? String, "Left Couch")
+        XCTAssertEqual(visits.first?["move"] as? Bool, false)
+        let entry = "/photo/" + watch.visits[0].id.uuidString
+        XCTAssertEqual(get(entry).data, Data([1]))
+        watch.hiddenSession = watch.visits[0].session
+        XCTAssertEqual(get(entry).status, 404)
+        let hidden = try XCTUnwrap(JSONSerialization.jsonObject(with: get("/status").data) as? [String:Any])
+        XCTAssertEqual((hidden["visits"] as? [Any])?.count, 0)
+        XCTAssertEqual((hidden["sessions"] as? [Any])?.count, 0)
+        watch.hiddenSession = nil
+        XCTAssertEqual(get(entry).data, Data([1]))
+        XCTAssertEqual(get("/photo/" + watch.visits[1].id.uuidString).status, 404)
+        let exit = "/photo/" + watch.visits[0].id.uuidString + "/exit"
+        XCTAssertEqual(remote.respond(request("GET", exit)).status, 401)
+        XCTAssertNil(visits.first?["exitPhoto"])
+        XCTAssertEqual(get(exit).status, 404)
+        XCTAssertEqual(get("/photo/" + watch.visits[1].id.uuidString + "/exit").status, 404)
+        XCTAssertEqual((status["sessions"] as? [Any])?.count, 1)
+        XCTAssertEqual(status["interval"] as? Int, 2)
+        XCTAssertEqual(status["accent"] as? String, "#FD90BC")
+        XCTAssertEqual(post("/live").status, 401)
+        headers["X-Tracking"] = "off"
+        XCTAssertEqual(post("/tracking").status, 401)
+        headers["X-CSRF"] = try XCTUnwrap(status["csrf"] as? String)
+        headers["X-Watch"] = watch.watchID
+        XCTAssertEqual(post("/arm").status, 404)
+        XCTAssertEqual(post("/live").status, 409)
+        XCTAssertEqual(post("/tracking").status, 409)
+        watch.phase = .armed
+        let active = try XCTUnwrap(JSONSerialization.jsonObject(with: get("/status").data) as? [String:Any])
+        XCTAssertEqual(active["observation"] as? String, "On couch")
+        XCTAssertEqual(active["visitIndicator"] as? String, "confirmed")
+        XCTAssertEqual(post("/tracking").status, 204)
+        XCTAssertFalse(watch.trackingEnabled)
+        let cameraOnly = try XCTUnwrap(JSONSerialization.jsonObject(with: get("/status").data) as? [String:Any])
+        XCTAssertEqual(cameraOnly["tracking"] as? Bool, false)
+        XCTAssertEqual(cameraOnly["observation"] as? String, "Camera only")
+        XCTAssertNil(cameraOnly["visitIndicator"])
+        headers["X-Watch"] = "previous"
+        XCTAssertEqual(post("/disarm").status, 409)
+        headers["X-Tracking"] = "5"
+        XCTAssertEqual(post("/tracking").status, 409)
+        headers["X-Watch"] = watch.watchID
+        watch.canTrack = false
+        XCTAssertEqual(post("/tracking").status, 409)
+        watch.canTrack = true
+        for invalid in [nil, "0", "7", "30.0", "on"] {
+            headers["X-Tracking"] = invalid
+            XCTAssertEqual(post("/tracking").status, 400)
+        }
+        XCTAssertFalse(watch.trackingEnabled)
+        for seconds in [2, 5, 10, 15, 30] {
+            headers["X-Tracking"] = String(seconds)
+            XCTAssertEqual(post("/tracking").status, 204)
+            XCTAssertTrue(watch.trackingEnabled)
+            XCTAssertEqual(watch.detectionInterval.rawValue, seconds)
+        }
+        XCTAssertNil(remote.live)
+        XCTAssertEqual(post("/extend").status, 204)
+        XCTAssertEqual(watch.countdown, 1860)
+        XCTAssertEqual(post("/live").status, 200)
+        let lease = try XCTUnwrap(remote.live?.lease)
+        headers["X-View"] = lease.id
+        XCTAssertEqual(post("/renew").status, 204)
+        XCTAssertEqual(post("/end").status, 204)
+        XCTAssertFalse(lease.valid())
+        XCTAssertEqual(watch.phase, .armed)
+        XCTAssertNil(remote.live)
+        XCTAssertEqual(get("/media/" + lease.id + "/video/1.m4s").status, 410)
+        XCTAssertEqual(post("/live").status, 200)
+        XCTAssertEqual(post("/end").status, 410)
+        XCTAssertNotNil(remote.live)
+        XCTAssertEqual(post("/disarm").status, 204)
+        XCTAssertNil(remote.live)
+        XCTAssertEqual(watch.phase, .idle)
+        remote.disable()
+        XCTAssertEqual(get("/status").status, 403)
+    }
+}
+
+@MainActor final class SimulatedWatch: RemoteWatch {
+    weak var remote: Remote?
+    var phase: Monitor.Phase = .idle
+    let watchID = UUID().uuidString
+    let header = "CouchWatch"
+    var dogName = "  Francis  "
+    var hiddenSession: UUID?
+    var sessions: [WatchSession] {
+        WatchSession.catalog([], visits: visits.filter { $0.visible(at: Date()) && $0.session != hiddenSession })
+    }
+    var trackingEnabled = true
+    var canTrack = true
+    var detectionInterval: DetectionInterval = .two
+    var accentRGB = 0xFD90BC
+    func setSessionTracking(_ interval: DetectionInterval?) {
+        if let interval { detectionInterval = interval }
+        trackingEnabled = interval != nil
+    }
+    var phoneObservation: PhoneObservation {
+        trackingEnabled ? PhoneObservation(title: "On couch", indicator: .confirmed) : PhoneObservation(title: "Camera only")
+    }
+    var error: String?
+    var countdown = 60
+    let canExtend = true
+    let fresh = true
+    let lastFrame: Date? = Date()
+    let lastDetection: Date? = Date()
+    var image: CGImage?
+    let visits = [0.0, -86400.0].map { offset in
+        let date = Date().addingTimeInterval(offset)
+        return Visit(id: UUID(), session: UUID(), start: date, lastSeen: date, end: date, reason: .exit, photo: Data([1]), exitPhoto: Data([2]))
+    }
+    func stream(to view: LiveCapture?) {}
+    func extend() { countdown += 1800 }
+    func stop(stalled: Bool) { phase = .idle; remote?.endLive() }
+    func tick() { remote?.tick() }
+}

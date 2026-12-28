@@ -1,0 +1,499 @@
+// Run the bundled dashboard with a simulated Mac. Node 20+, no dependencies.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { setImmediate } from 'node:timers/promises';
+
+const asset = file => readFileSync(new URL('../Resources/Web/' + file, import.meta.url), 'utf8');
+const elements = new Map(), intervals = new Map(), events = {}, calls = [];
+const element = () => ({
+  style: {setProperty(key, value) { this[key] = value; }},
+  hidden: false, children: [], append(...items) { this.children.push(...items); },
+  replaceChildren() { this.children = []; }, setAttribute(key, value) { this[key] = value; }, getAttribute(key) { return this[key]; },
+  close() { this.open = false; }, showModal() { this.open = true; }, pause() {}, load() {},
+  async play() { this.onplaying(); }, removeAttribute(name) { delete this[name]; }
+});
+for (const [, id] of asset('index.html').matchAll(/id="(\w+)"/g)) elements.set(id, element());
+const $ = id => { assert.ok(elements.has(id), id); return elements.get(id); };
+const document = {
+  currentScript: {src:'https://mac.home.ts.net/app.js?v=active'},
+  documentElement: element(), hidden: false, getElementById: $, createElement: element, createElementNS: element,
+  addEventListener(name, callback) { events[name] = callback; }
+};
+let paired = false, offline = false;
+const state = {
+  dashboardVersion:'active', interval: 5, canTrack: true, icon: '/apple-touch-icon.png?v=FD90BC', accent: '#FD90BC', title:'CouchWatch', sessions:[], watch: 'first', csrf: 'test-token', live: '', visits: [], fresh: true,
+  now: 10000, until: 13600, last: 9999, observation: 'On couch', canExtend: true
+};
+async function fetch(path, options) {
+  calls.push(path);
+  if (offline) throw new Error("Tailscale offline");
+  if (path === '/pair') {
+    if (options.headers['X-Pair-Token']) {
+      assert.equal(options.headers['X-Pair-Token'], 'a'.repeat(43));
+      assert.equal(location.hash, '');
+    } else assert.equal(options.headers['X-Pair-Code'], '12345678');
+    paired = true;
+  } else if (!paired) return new Response(null, {status:401});
+  if (options.method === 'POST' && path !== '/pair') {
+    assert.equal(options.headers['X-CSRF'], state.csrf);
+    assert.equal(options.headers['X-Watch'], state.watch);
+  }
+  if (path === '/status') {
+    assert.equal(options.headers['X-Dashboard-Version'], 'active');
+    return Response.json(state);
+  }
+  if (path === '/pause') {
+    Object.assign(state,{watch:'',remoteWatch:false,standby:'resume',paused:true,soundListening:false});
+    return new Response(null,{status:204});
+  }
+  if (path.startsWith('/standby/')) {
+    assert.equal(options.headers['X-Standby'], state.standby);
+    assert.equal(path, '/standby/start');
+    assert.equal(options.headers['X-Minutes'], undefined);
+    assert.equal(options.headers['X-Outlines'], undefined);
+    Object.assign(state, {startingWatch:true});
+    return new Response(null, {status:204});
+  }
+  if (path === '/sound-detection') {
+    const key = options.headers['X-Detector'];
+    const enable = options.headers['X-Enabled'] === 'on';
+    if (!state.canChangeSound || (enable && !state.microphoneAuthorized)) return new Response(null, {status:409});
+    state[key] = enable;
+    state.soundEnabled = state.soundListening = state.barks || state.whimpers;
+    return new Response(null, {status:204});
+  }
+  if (path === '/tracking') {
+    const value = options.headers['X-Tracking'];
+    if (!['off','2','5','10','15','30'].includes(value)) return new Response(null, {status:400});
+    state.tracking = value !== 'off';
+    if (state.tracking) state.interval = Number(value);
+  }
+  if (path === '/live') {
+    state.live = 'new-view';
+    return Response.json({id:state.live});
+  }
+  if (path === '/media/new-view/still.jpg') return new Response('still', {headers:{'X-Captured':'10000'}});
+  if (path === '/end' || path === '/renew') assert.equal(options.headers['X-View'], state.live);
+  if (path === '/end') state.live = '';
+  return new Response(null, {status:204});
+}
+let reloads = 0;
+const session = new Map();
+const sessionStorage = {getItem: key => session.get(key), setItem: (key, value) => session.set(key, value)};
+const location = {hash:'', reload() { reloads++; }}, history = {replaceState(_, __, path) {
+  assert.equal(path, '/');
+  location.hash = '';
+}};
+runInNewContext(asset('app.js'), {
+  location, history, sessionStorage,
+  document, window:document, fetch, URL, AbortSignal,
+  setInterval(fn, ms) { intervals.set(ms, fn); return ms; },
+  clearInterval(ms) { intervals.delete(ms); }, confirm: () => false
+});
+await setImmediate();
+assert.equal($('pair').hidden, false);
+assert.equal($('connection').className, '');
+$('pair').requestSubmit = () => $('pair').onsubmit({preventDefault() {}});
+$('code').value = '1234567';
+$('code').oninput();
+assert.equal(paired, false);
+$('code').value = '12345678';
+$('code').oninput();
+await setImmediate();
+assert.equal($('dashboard').hidden, false);
+assert.equal($('connection').className, 'connected');
+assert.deepEqual(calls, ['/status','/pair','/status']);
+assert.equal($('touchIcon').href, state.icon);
+state.icon = '/apple-touch-icon.png?v=123456';
+state.tracking = true;
+state.lastDetection = 9980;
+state.observation = 'Francesco is on the couch';
+state.visitIndicator = 'checking';
+await events.pageshow();
+assert.equal($('touchIcon').href, state.icon);
+assert.equal($('tabIcon').href, state.icon);
+assert.equal($('observation').textContent, state.observation);
+assert.match($('last').textContent, /^Last dog check /);
+assert.equal($('visitIndicator').className, 'checking');
+assert.equal($('visitIndicator').hidden, false);
+state.visitIndicator = 'confirmed';
+await events.pageshow();
+assert.equal($('observation').textContent, 'Francesco is on the couch');
+assert.equal($('visitIndicator').className, 'confirmed');
+assert.equal($('visitIndicator')['aria-label'], 'Visit confirmed');
+for (const [name, description] of [['notDetected','Dog not detected'],['outside','Dog outside marked areas'],['unavailable','Detection unavailable']]) {
+  state.visitIndicator = name;
+  await events.pageshow();
+  assert.equal($('visitIndicator').hidden, false);
+  assert.equal($('visitIndicator')['aria-label'], description);
+  assert.equal($('visitIndicator').children.length, 1);
+  assert.equal($('visitIndicator').children[0].class, 'statusIcon ' + name);
+  if (name !== 'notDetected') assert.ok($('visitIndicator').children[0].children.at(-1).d.length > 10);
+  $('visitIndicator').onclick();
+  assert.equal($('iconHint').hidden, false);
+  assert.ok($('iconHint').textContent.length > 10);
+  $('visitIndicator').onclick();
+  assert.equal($('iconHint').hidden, true);
+}
+assert.equal($('connection').className, 'connected');
+state.fresh = false;
+await events.pageshow();
+assert.equal($('visitIndicator').hidden, true);
+state.fresh = true;
+state.lastDetection = 0;
+state.tracking = false;
+state.observation = 'Camera only';
+await events.pageshow();
+assert.equal($('observation').textContent, state.observation);
+assert.equal($('visitIndicator').hidden, true);
+assert.equal($('visitIndicator')['aria-label'], undefined);
+delete state.visitIndicator;
+assert.match($('until').textContent, /^Camera on until /);
+assert.match($('last').textContent, /^Last frame /);
+assert.equal($('disarm').textContent, 'Stop camera');
+assert.equal(document.documentElement.style['--accent'], '#FD90BC');
+assert.equal($('trackingRow').hidden, false);
+assert.equal($('tracking').checked, false);
+assert.equal($('intervals').hidden, true);
+$('tracking').checked = true;
+await $('tracking').onchange();
+assert.equal(state.tracking, true);
+assert.equal($('intervals').hidden, false);
+for (const [i,seconds] of [2,5,10,15,30].entries()) {
+  await $('intervals').children[i].onclick();
+  assert.equal(state.interval, seconds);
+  assert.equal($('intervals').children[i]['aria-pressed'], 'true');
+  assert.equal($('tracking').disabled, false);
+  assert.equal(state.live, '');
+}
+$('tracking').checked = false;
+await $('tracking').onchange();
+assert.equal(state.tracking, false);
+assert.equal($('permissionHint').hidden, false);
+assert.equal($('barks').disabled, true);
+Object.assign(state, {microphoneAuthorized:true, canChangeSound:true});
+await events.pageshow();
+assert.equal($('permissionHint').hidden, true);
+assert.equal($('barks').disabled, false);
+for (const key of ['barks','whimpers']) {
+  $(key).checked = true;
+  await $(key).onchange();
+  assert.equal(state[key], true);
+}
+assert.equal($('soundStatus').children.length, 4);
+$('soundStatus').children[1].onclick();
+await events.pageshow();
+assert.match($('iconHint').textContent, /Barking/);
+assert.equal($('iconHint').hidden, false);
+state.microphoneAuthorized = false;
+for (const key of ['barks','whimpers']) {
+  $(key).checked = false;
+  await $(key).onchange();
+  assert.equal(state[key], false);
+  assert.equal($(key).disabled, true);
+}
+assert.equal($('iconHint').hidden, true);
+assert.equal($('soundStatus').hidden, true);
+$('barks').checked = true;
+await $('barks').onchange();
+assert.equal($('barks').checked, false);
+assert.equal($('notice').hidden, false);
+state.watch = '';
+await events.pageshow();
+assert.equal($('trackingRow').hidden, true);
+state.watch = 'first';
+await events.pageshow();
+assert.equal($('watch').disabled, false);
+$('disarm').onclick();
+assert.ok(!calls.includes('/disarm'));
+await $('watch').onclick();
+await setImmediate();
+assert.ok(calls.includes('/media/new-view/still.jpg'));
+assert.equal($('still').hidden, false);
+state.ready = state.audio = true;
+await events.pageshow();
+assert.equal($('video').src, '/media/new-view/master.m3u8');
+assert.ok($('video').muted);
+$('tracking').checked = true;
+await $('tracking').onchange();
+await $('intervals').children[1].onclick();
+state.microphoneAuthorized = true;
+await events.pageshow();
+$('barks').checked = true;
+await $('barks').onchange();
+assert.equal(state.barks, true);
+assert.equal(state.interval, 5);
+assert.equal(state.live, 'new-view');
+await $('sound').onclick();
+assert.equal($('video').muted, false);
+await intervals.get(5000)();
+assert.equal(calls.at(-1), '/renew');
+document.hidden = true;
+events.visibilitychange();
+assert.equal($('connection').className, '');
+assert.equal(calls.at(-1), '/end');
+assert.equal($('video').src, undefined);
+assert.equal(intervals.has(5000), false);
+assert.equal($('dashboard').hidden, true);
+document.hidden = false;
+offline = true;
+await events.pageshow();
+assert.equal($('connection').textContent, 'Offline');
+assert.equal($('connection').className, '');
+assert.equal($('pair').hidden, true);
+offline = false;
+intervals.get(2000)();
+await setImmediate();
+assert.equal($('dashboard').hidden, false);
+assert.equal($('connection').className, 'connected');
+assert.equal(calls.filter(p => p === '/pair').length, 1);
+assert.equal(calls.filter(p => p === '/live').length, 1);
+console.log('Dashboard pairing, live controls, cleanup and reconnect passed.');
+
+assert.equal($('timeline').hidden, true);
+state.visits = [{ id:'example', session:'test', area:'Bed', exitPhoto:true, color:'#FFEAC1', start:9910, end:9940, duration:30, reason:'exit', offset:0.25, width:0.5 }];
+state.sessions = [{id:'test', start:9895, end:9955, areas:[{name:'Bed', seconds:30, fraction:.5}]}];
+await events.pageshow();
+assert.equal($('timeline').hidden, false);
+const bar = $('bars').children[0];
+assert.equal(bar.x, 90);
+assert.equal(bar.width, 180);
+bar.onclick();
+assert.equal($('photo').open, true);
+assert.equal($('evidence').src, '/photo/example');
+assert.ok($('caption').textContent.includes('30s'));
+$('slider').value = '45';
+$('slider').oninput();
+assert.equal($('snapshot').hidden, true);
+assert.equal($('snapshot').src, undefined);
+assert.equal($('visits').children[0].children.length, 2);
+assert.equal($('visits').children[0].children[1].textContent, 'Entry');
+assert.equal($('totals').children[0].children[1].textContent, '30s · 50%');
+state.sessions[0].outside = [];
+state.sessions[0].areas.push({id:'outside', name:'Other place', color:'#88A8E8', seconds:0, fraction:0},
+  {id:'unknown', name:'Not detected', seconds:30, fraction:.5});
+await events.pageshow();
+assert.equal($('totals').children[1].children[0].textContent, 'Other place');
+assert.equal($('totals').children[1].style['--area'], '#88A8E8');
+assert.equal($('totals').children[2].children[0].children[0].class, 'statusIcon notDetected');
+// Restore the legacy session without separate outside readings.
+delete state.sessions[0].outside;
+state.sessions[0].areas.length = 1;
+const rowOutcome = () => $('visits').children[0].children[0].children[2].textContent;
+assert.equal(rowOutcome(), 'Left area');
+state.visits[0].reason = 'lost';
+state.visits[0].exitPhoto = false;
+await events.pageshow();
+assert.equal($('visits').children[0].children[0].children.length, 2);
+$('slider').value = '45';
+$('slider').oninput();
+assert.equal($('snapshot').hidden, true);
+assert.equal($('snapshot').src, undefined);
+assert.ok($('change').textContent.includes('Bed · Last sighting'));
+state.visits[0].entryTitle = 'Moved from Couch to Bed';
+state.visits.push({id:'couch', session:'test', area:'Couch', start:9896, end:9910, duration:14,
+  offset:1/60, width:14/60, reason:'exit', move:true, outcome:'Moved to Bed', exitPhoto:true, color:'#82EBC4'});
+await events.pageshow();
+assert.equal($('slider').max, '60');
+const connector = $('visits').children[1];
+assert.equal(connector.className, 'between transfer');
+assert.deepEqual(connector.children.map(span => span.textContent), ['Couch', 'to', 'Bed']);
+assert.equal($('visits').children[2].children.length, 2);
+assert.equal($('visits').children[2].children[0].children.length, 2);
+connector.onclick();
+assert.equal($('evidence').src, '/photo/example');
+assert.ok($('caption').textContent.includes('Moved from Couch to Bed'));
+$('slider').value = '15';
+$('slider').oninput();
+assert.ok($('change').textContent.includes('Moved from Couch to Bed'));
+assert.equal($('snapshot').src, '/photo/example');
+state.dogName = ' Francis ';
+Object.assign(state.visits[0], {entryTitle:'Entered Bed', gapDuration:'12s'});
+Object.assign(state.visits[1], {move:false, end:9898, duration:2, outcome:'Left Couch'});
+await events.pageshow();
+assert.equal($('slider').max, '60');
+$('slider').value = '11.5';
+$('slider').oninput();
+assert.equal($('snapshot').hidden, true);
+assert.ok($('change').textContent.includes('No recorded visit'));
+state.sessions[0].outside = [[9904,9908]];
+state.sessions[0].outsideColor = '#88A8E8';
+await events.pageshow();
+assert.equal($('bars').children[0].width, 24);
+assert.equal($('bars').children[0].fill, '#88A8E8');
+$('slider').value = '11.5';
+$('slider').oninput();
+assert.ok($('change').textContent.includes('Other place'));
+assert.equal($('snapshot').hidden, true);
+$('slider').value = '6';
+$('slider').oninput();
+assert.ok($('change').textContent.includes('Not detected'));
+assert.equal($('snapshot').hidden, true);
+delete state.sessions[0].outside;
+delete state.sessions[0].outsideColor;
+$('slider').value = '33.7';
+$('slider').oninput();
+assert.equal($('snapshot').src, '/photo/example');
+assert.equal($('slider').value, '33.7');
+assert.equal($('visits').children[1].className, 'between gap');
+const gapText = () => $('visits').children[1].children.map(node => node.textContent ?? node).join('');
+assert.equal(gapText(), 'Francis away for 12s');
+state.dogName = '  ';
+await events.pageshow();
+assert.equal(gapText(), 'Away for 12s');
+assert.equal($('visits').children[2].children[0].children[2].textContent, 'Left Couch');
+state.visits.pop();
+state.sessions.unshift({id:'empty', start:9960, end:9990, areas:[]});
+await events.pageshow();
+assert.equal($('bars').children.length, 0);
+$('sessions').value = 'test';
+$('sessions').onchange();
+assert.equal($('bars').children.length, 1);
+state.visits = [];
+state.sessions = [];
+await events.pageshow();
+assert.equal($('photo').open, false);
+assert.equal($('timeline').hidden, true);
+assert.equal($('evidence').src, undefined);
+console.log('Visit graph, tap preview and expiry passed.');
+
+paired = false;
+await events.pageshow();
+assert.equal($('pair').hidden, false);
+assert.equal($('connection').className, '');
+paired = true;
+await intervals.get(2000)();
+assert.equal($('dashboard').hidden, false);
+assert.equal($('connection').className, 'connected');
+paired = false;
+location.hash = '#pair=' + 'a'.repeat(43);
+await events.hashchange();
+assert.equal(paired, true);
+assert.equal($('dashboard').hidden, false);
+assert.equal($('connection').className, 'connected');
+assert.equal(location.hash, '');
+console.log('QR pairing and old bookmark refresh passed.');
+
+Object.assign(state, {watch:'', standby:null, paused:true, tracking:true, soundEnabled:true});
+await events.pageshow();
+assert.equal($('arm').hidden, true);
+assert.equal($('controls').hidden, true);
+assert.equal($('observation').textContent, 'Paused on Mac');
+Object.assign(state, {watch:'', standby:'grant', paused:false, standbyUntil:11800, tracking:true, soundEnabled:true});
+await events.pageshow();
+assert.equal($('arm').hidden, false);
+assert.equal($('observation').textContent, 'Ready to start');
+assert.equal($('dashboard').hidden, false);
+assert.equal(elements.has('zones'), false);
+assert.equal(reloads, 0);
+assert.equal($('arm').textContent, 'Start monitoring');
+const startCalls = calls.length;
+await Promise.all([$('arm').onclick(), $('arm').onclick()]);
+assert.equal($('arm').disabled, true);
+assert.equal($('arm').textContent, 'Starting…');
+assert.deepEqual(calls.slice(startCalls).filter(p => p.startsWith('/standby/')), ['/standby/start']);
+Object.assign(state, {standby:null, startingWatch:false, watch:'from-phone', remoteWatch:true, soundListening:true});
+await events.pageshow();
+assert.equal($('extend').hidden, true);
+assert.equal($('arm').hidden, true);
+assert.equal($('watch').hidden, false);
+assert.equal($('soundStatus').hidden, false);
+assert.equal($('soundStatus').children[0]['aria-label'], 'Listening');
+assert.equal($('pause').hidden, false);
+await $('pause').onclick();
+assert.equal($('pause').hidden, true);
+assert.equal($('arm').textContent, 'Resume monitoring');
+assert.equal($('observation').textContent, 'Paused');
+assert.equal($('soundStatus').children[0]['aria-label'], 'Mic off');
+await $('arm').onclick();
+Object.assign(state, {standby:null, startingWatch:false, watch:'resumed', remoteWatch:true, soundListening:true, paused:false});
+state.sessions = [{id:'from-phone', active:true, pauses:[[9912,9918]], start:9900, end:10000, areas:[], sounds:[{time:9940,label:'Barking',photo:'bark-id',captured:9941,clip:'bark-clip'},{time:9960,label:'Whimpering'},{time:9990,label:'Howling',clip:'howl-clip'}]}];
+await events.pageshow();
+assert.equal($('sounds').hidden, false);
+assert.equal($('soundCount').textContent, 'Sounds · 3 episodes');
+assert.equal($('sessions').children[0].textContent,'Current session');
+assert.match($('bars').children.at(-1)['aria-label'],/^Paused/);
+$('slider').value = '15';
+$('slider').oninput();
+assert.equal($('slider').max, '94');
+assert.match($('change').textContent, /03:45:21 · No recorded visit/);
+const track = $('soundTrack');
+assert.equal(track.hidden, false);
+assert.deepEqual(track.children.map(b => b.className), ['bark','whimper','howl']);
+assert.equal(track.children[0].style.left, (320 * 34 / 94) + 'px');
+track.children[1].onclick();
+assert.equal($('slider').value, '54');
+assert.match($('change').textContent, /Whimpering/);
+assert.equal(track.children[1]['aria-pressed'], 'true');
+assert.equal($('visits').children.length, 0);
+assert.equal($('soundTimes').children[0].children[0].class, 'statusIcon howl');
+assert.equal($('soundTimes').children.length, 3);
+assert.match($('soundTimes').children[0]['aria-label'], /^Howling/);
+assert.match($('soundTimes').children[1]['aria-label'], /^Whimpering/);
+assert.match($('soundTimes').children[2]['aria-label'], /^Barking.*Photo$/);
+track.children[0].onclick();
+assert.equal($('slider').value, '34');
+assert.equal($('clip').src, '/sound-clip/bark-clip');
+assert.equal($('clip').hidden, false);
+assert.equal($('snapshot').src, '/bark-photo/bark-id');
+assert.equal($('snapshot').hidden, false);
+$('snapshot').onclick();
+assert.equal($('evidence').src, '/bark-photo/bark-id');
+await events.pageshow();
+assert.equal($('photo').open, true);
+$('close').onclick();
+$('slider').oninput();
+assert.equal($('snapshot').hidden, true);
+$('soundTimes').children[0].onclick();
+assert.equal($('slider').value, '84');
+assert.equal($('clip').src, '/sound-clip/howl-clip');
+$('slider').oninput();
+assert.equal($('clip').src, undefined);
+assert.equal($('clip').hidden, true);
+$('soundTimes').children[0].onclick();
+const current = state.sessions[0];
+current.paused = true;
+current.pauses.push([10000,10000]);
+current.sounds.push({time:9995,label:'Barking'});
+await events.pageshow();
+assert.match($('sessionTime').textContent, /Paused/);
+assert.equal(track.children.length, 3);
+assert.equal(track.children[2].children[1].textContent, '2');
+track.children[2].onclick();
+assert.equal($('slider').value, '89');
+track.children[2].onclick();
+assert.equal($('slider').value, '84');
+assert.equal($('clip').src, '/sound-clip/howl-clip');
+const positions = () => track.children.map(b => b.style.left);
+const pausedPositions = positions();
+state.now += 120;
+await events.pageshow();
+assert.deepEqual(positions(), pausedPositions);
+assert.equal($('slider').max, '94');
+current.paused = false;
+current.end += 120;
+current.pauses[1][1] += 120;
+await events.pageshow();
+assert.deepEqual(positions(), pausedPositions);
+assert.equal($('slider').max, '94');
+track.clientWidth = 1100;
+events.resize();
+assert.equal(track.children.length, 4);
+state.sessions[0].active = false;
+await events.pageshow();
+assert.equal($('sessions').children[0].textContent,'Latest session');
+state.sessions = [];
+await events.pageshow();
+assert.equal($('clip').src, undefined);
+assert.equal($('clip').hidden, true);
+assert.equal(track.hidden, true);
+console.log('One-tap standby start, duplicate suppression and dog sound timestamps passed.');
+Object.assign(state, {watch:'', standby:'grant2', dashboardVersion:'new-version'});
+await events.pageshow();
+assert.equal(reloads, 1);
+await events.pageshow();
+assert.equal(reloads, 1);
+assert.match($('notice').textContent, /Reload this page/);
+assert.equal($('arm').hidden, false);
+console.log('An outdated dashboard refreshes once and keeps pairing.');

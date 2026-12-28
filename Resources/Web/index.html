@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#17171f">
+  <meta name="apple-mobile-web-app-title" content="CouchWatch">
+  <link id="touchIcon" rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link id="tabIcon" rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png">
+  <title>CouchWatch</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <svg viewBox="0 0 42 42" width="36" height="36" fill="currentColor" aria-hidden="true">
+      <ellipse cx="7" cy="17" rx="4" ry="6" transform="rotate(-25 7 17)"/>
+      <ellipse cx="16" cy="10" rx="4" ry="6"/><ellipse cx="26" cy="10" rx="4" ry="6"/>
+      <ellipse cx="35" cy="17" rx="4" ry="6" transform="rotate(25 35 17)"/>
+      <path d="M8 32C8 27 15 18 21 18S34 27 34 32Q34 39 25 36Q21 34 17 36Q8 39 8 32"/>
+    </svg>
+    <h1 id="title">CouchWatch</h1>
+    <span id="connection" role="status">Connecting</span>
+  </header>
+  <p id="notice" role="status" hidden></p>
+  <form id="pair" hidden>
+    <h2>Pair this iPhone</h2>
+    <p>Scan the QR code on your Mac to pair in Safari, or enter the eight digits here to pair this browser.</p>
+    <input required id="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8"
+           autocomplete="one-time-code" placeholder="00000000" aria-label="Pairing code">
+    <button class="primary">Pair with Mac</button>
+  </form>
+  <div id="dashboard" hidden>
+    <section>
+      <div class="eyebrow" id="until"></div>
+      <div class="observation">
+        <h2 id="observation"></h2>
+        <button type="button" id="visitIndicator" hidden></button>
+      </div>
+      <p id="last"></p>
+      <div id="soundStatus" hidden></div>
+      <p class="hint" id="iconHint" role="status" hidden></p>
+      <button class="primary" id="arm" hidden>Start monitoring</button>
+      <button class="primary" id="watch">Watch live</button>
+      <div id="player" hidden>
+        <div class="screen">
+          <img id="still" alt="Latest camera still" hidden>
+          <video id="video" muted playsinline disablepictureinpicture hidden></video>
+        </div>
+        <p id="playback" role="status">Starting…</p>
+        <div class="row">
+          <button id="sound" hidden>Tap for sound</button>
+          <button class="end" id="end">End live</button>
+        </div>
+        <p id="mic"></p>
+      </div>
+      <div class="row" id="controls">
+        <button id="extend">+30 min</button>
+        <button id="pause" hidden><svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><rect x="3" y="2" width="4" height="12" rx="1"/><rect x="9" y="2" width="4" height="12" rx="1"/></svg> Pause</button>
+        <button id="disarm">Stop monitoring</button>
+      </div>
+      <div id="trackingRow" hidden>
+        <label class="setting">
+          <span>Track visits<small id="trackingNote">Check interval</small></span>
+          <input type="checkbox" role="switch" id="tracking" aria-label="Track visits">
+        </label>
+        <div id="intervals" role="group" aria-label="Check interval"></div>
+        <h3>Sound detection</h3>
+        <div class="detectors">
+          <label class="setting"><span id="barkIcon"></span>Barking<input type="checkbox" role="switch" id="barks"></label>
+          <label class="setting"><span id="whimperIcon"></span>Whimpering &amp; howling<input type="checkbox" role="switch" id="whimpers"></label>
+        </div>
+        <p class="hint" id="permissionHint" hidden>Allow microphone access in CouchWatch on your Mac to enable sound detection.</p>
+      </div>
+    </section>
+    <div class="title"><h3>Activity</h3><select id="sessions" aria-label="Session"></select></div>
+    <section id="timeline" hidden>
+      <p class="hint" id="sessionTime"></p>
+      <div id="totals"></div>
+      <svg id="bars" viewBox="0 0 360 44" preserveAspectRatio="none" role="group" aria-label="Visits by time"></svg>
+      <div id="soundTrack" role="group" aria-label="Sounds by time" hidden></div>
+      <div class="axis"><span id="from"></span><span id="through"></span></div>
+      <div id="scrub" hidden>
+        <input id="slider" type="range" min="0" max="0" value="0" step="any" aria-label="Session time">
+        <p id="change" aria-live="polite"></p>
+        <audio id="clip" controls preload="none" hidden aria-label="Sound clip"></audio>
+        <img id="snapshot" alt="Visit entry photo" hidden>
+      </div>
+      <details id="sounds" hidden>
+        <summary><span id="soundCount"></span></summary>
+        <div id="soundTimes"></div>
+      </details>
+    </section>
+    <div id="visits"></div>
+    <footer id="version"></footer>
+  </div>
+  <dialog id="photo"><h3 id="caption"></h3><img alt="Couch visit" id="evidence"><button id="close">Close</button></dialog>
+</main>
+</body>
+</html>
