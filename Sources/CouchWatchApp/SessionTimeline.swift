@@ -431,28 +431,7 @@ struct SessionTimeline: View {
                 }.padding()
             }
         }
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            if report.session.estimated {
-                Text("Earlier session · Full session duration wasn’t recorded.")
-            } else if report.session.outside == nil {
-                Text("Earlier session · Detections outside marked areas weren’t recorded separately.")
-            } else {
-                let notes = categories.compactMap { stat -> String? in
-                    switch stat.id {
-                    case "outside": "Other place means visible outside marked areas."
-                    case "unknown": "Not detected includes gaps without a confirmed location and time with tracking off."
-                    default: nil
-                    }
-                }
-                if !notes.isEmpty {
-                    Text(notes.joined(separator: " "))
-                }
-            }
-            Spacer(minLength: 0)
-            Label("Photos kept 24h · Archives 7 days", systemImage: "lock")
-                .fixedSize()
-        }
-        .font(.callout).foregroundStyle(.secondary)
+
     }
 }
 
