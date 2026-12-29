@@ -153,9 +153,9 @@ final class AreaTests: XCTestCase {
         XCTAssertEqual(report.summaries.map(\.seconds), [8, 10])
         XCTAssertEqual(report.summaries.map(\.fraction), [0.2, 0.25])
         XCTAssertEqual(report.events.map(\.date), [t(2), t(10), t(20)])
-        XCTAssertEqual(report.events.map(\.photo), [Data([6]), Data([14]), Data([24])])
+        XCTAssertEqual(report.events.map(\.photo), [Data([4]), Data([12]), Data([24])])
         XCTAssertEqual(report.activity.count, 2)
-        XCTAssertEqual(report.activity.first?.exitPhotoEvent?.photo, Data([14]))
+        XCTAssertEqual(report.activity.first?.exitPhotoEvent?.photo, Data([12]))
         XCTAssertEqual(report.activity.last?.exitPhotoEvent?.photo, Data([24]))
         XCTAssertEqual(report.activity.first?.outcome?.id, report.activity.last?.entry.id)
         XCTAssertEqual(report.activity.last?.entry.movedFrom, .couch)
@@ -167,6 +167,51 @@ final class AreaTests: XCTestCase {
         try db.purge(now: t(86440))
         XCTAssertTrue(try db.sessions().isEmpty)
         XCTAssertTrue(try db.visits(now: t(86440)).isEmpty)
+    }
+
+    func testTwoSightingsInAnotherAreaWaitForDepartureInEitherDirection() throws {
+        let watch = WatchSession(start: base, areas: [.couch, bed])
+        for (first, next) in [(WatchArea.couch, bed), (bed, WatchArea.couch)] {
+            var tracker = AreaTracker(session: watch, interval: .two)
+            func see(_ area: WatchArea, _ second: Double) -> [Visit] {
+                tracker.sample(area: area, evidence: .on, at: t(second)) { Data([1]) }
+            }
+            XCTAssertTrue(see(first, 0).isEmpty)
+            let original = try XCTUnwrap(see(first, 2).first)
+            XCTAssertTrue(see(next, 4).isEmpty)
+            XCTAssertTrue(see(next, 6).isEmpty)
+            XCTAssertEqual(tracker.current?.id, original.id)
+            XCTAssertEqual(tracker.pendingExit?.checks, 2)
+            XCTAssertEqual(tracker.pendingEntry?.checks, 2)
+            XCTAssertEqual(see(first, 8).map(\.id), [original.id])
+            XCTAssertNil(tracker.pendingExit)
+            XCTAssertNil(tracker.pendingEntry)
+            XCTAssertTrue(see(next, 10).isEmpty)
+            XCTAssertTrue(see(next, 12).isEmpty)
+            let changes = see(next, 14)
+            XCTAssertEqual(changes.map(\.area.id), [first.id, next.id])
+            XCTAssertEqual(changes.first?.end, t(10))
+            XCTAssertEqual(tracker.current?.start, t(10))
+            XCTAssertEqual(tracker.current?.area.id, next.id)
+        }
+    }
+
+    func testExactlyTwoSightingsInNextAreaThenOutsidePreservesShortVisit() throws {
+        let watch = WatchSession(start: base, areas: [bed, .couch])
+        var tracker = AreaTracker(session: watch, interval: .two)
+        for i in [0, 2, 4, 6] {
+            _ = tracker.sample(area: i < 4 ? .couch : bed, evidence: .on, at: t(Double(i))) { Data([UInt8(i)]) }
+        }
+        let move = tracker.sample(area: nil, evidence: .off, at: t(8)) { Data([8]) }
+        XCTAssertEqual(move.map(\.area.id), [WatchArea.couch.id, bed.id])
+        XCTAssertEqual(move.first?.end, t(4))
+        XCTAssertEqual(move.last?.start, t(4))
+        XCTAssertEqual(move.last?.photo, Data([6]))
+        XCTAssertEqual(tracker.pendingExit?.checks, 1)
+        XCTAssertTrue(tracker.sample(area: nil, evidence: .off, at: t(10)) { Data() }.isEmpty)
+        let exit = tracker.sample(area: nil, evidence: .off, at: t(12)) { Data([12]) }
+        XCTAssertEqual(exit.first?.end, t(8))
+        XCTAssertNil(tracker.current)
     }
 
     func testDisablingExitPhotosKeepsEntriesIncludingDirectTransfers() {
@@ -183,8 +228,8 @@ final class AreaTests: XCTestCase {
             }
             closed += changes.filter { $0.end != nil }
         }
-        XCTAssertEqual(encoded, [6, 12])
-        XCTAssertEqual(closed.map(\.photo), [Data([6]), Data([12])])
+        XCTAssertEqual(encoded, [4, 10])
+        XCTAssertEqual(closed.map(\.photo), [Data([4]), Data([10])])
         XCTAssertTrue(closed.allSatisfy { $0.exitPhoto == nil && $0.reason == .exit })
         let report = SessionReview(watch, visits: closed, now: t(20))
         XCTAssertTrue(report.activity.allSatisfy { $0.exitPhotoEvent == nil })

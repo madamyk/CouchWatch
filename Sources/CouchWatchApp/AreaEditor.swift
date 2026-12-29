@@ -153,8 +153,17 @@ struct AreaOverlay: View {
                     region($area, size: size)
                         .zIndex(monitor.selectedArea == area.id ? 1 : 0)
                 }
-                if let dog = monitor.dog, let check = monitor.lastDetection, Date().timeIntervalSince(check) < 3 {
-                    dogBox(transform.box(dog), size: size).allowsHitTesting(false).zIndex(2)
+                if monitor.fresh {
+                    if let dog = monitor.latest.previewBox(at: Date(), interval: monitor.detectionInterval) {
+                        dogBox(transform.box(dog), size: size).allowsHitTesting(false).zIndex(2)
+                    } else if monitor.phase == .armed {
+                        Label(monitor.latest.assessment == .unavailable ? "Retrying detection" :
+                                "Scanning every \(monitor.detectionInterval.rawValue)s", systemImage: "viewfinder")
+                            .font(.caption.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(.black.opacity(0.75), in: Capsule())
+                            .padding(12).allowsHitTesting(false).zIndex(2)
+                    }
                 }
                 if editing && monitor.drawing {
                     Rectangle().fill(.black.opacity(0.12)).contentShape(Rectangle())
@@ -208,8 +217,11 @@ struct AreaOverlay: View {
                     }
                 }.onEnded { _ in moving = nil })
             .allowsHitTesting(editing)
-        path.stroke(color.foreground.opacity(0.65), lineWidth: active ? 4 : 3).allowsHitTesting(false)
-        path.stroke(color.color, lineWidth: active ? 2.5 : 1.5).allowsHitTesting(false)
+        let dash: [CGFloat] = active && moving != nil ? [7, 4] : []
+        path.stroke(color.foreground.opacity(0.65), style: StrokeStyle(lineWidth: active ? 4 : 3, dash: dash))
+            .allowsHitTesting(false)
+        path.stroke(color.color, style: StrokeStyle(lineWidth: active ? 2.5 : 1.5, dash: dash))
+            .allowsHitTesting(false)
         let bounds = path.boundingRect
         let labelY = min(bounds.midY, (points[0].y + points[1].y) / 2 + 25)
         Text(area.name).font(.caption.bold()).lineLimit(1).foregroundStyle(color.foreground)
@@ -242,31 +254,39 @@ struct AreaOverlay: View {
                     .shadow(radius: 2).frame(width: 14, height: 14)
                     .padding(7).contentShape(Rectangle()).position(points[i])
                     .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(space)).onChanged { drag in
+                        if moving == nil { moving = area.seat }
                         let target = transform.point(drag.location, width: size.width)
                         binding.wrappedValue.seat = binding.wrappedValue.seat.resizing(corner: i, to: target, in: size)
-                    }).accessibilityLabel("\(area.name) corner \(i+1)")
+                    }.onEnded { _ in moving = nil }).accessibilityLabel("\(area.name) corner \(i+1)")
             }
         }
     }
 
     @ViewBuilder private func dogBox(_ dog: CGRect, size: CGSize) -> some View {
         let match = monitor.areaMatch
-        let tint: Color = match.area == nil ? .yellow : .green
-        RoundedRectangle(cornerRadius: 6).stroke(tint, style: StrokeStyle(lineWidth: 2, dash: [7,4]))
+        let tracking = monitor.latest.trackedBox != nil
+        let tint: Color = tracking ? Color(red: 0.29, green: 0.85, blue: 1) : match.area == nil ? .yellow : .green
+        let outline = RoundedRectangle(cornerRadius: 6)
+        outline.stroke(.black.opacity(0.72), style: StrokeStyle(lineWidth: 4, dash: [8, 5]))
+            .overlay { outline.stroke(tint, style: StrokeStyle(lineWidth: 2, dash: [8, 5])) }
             .frame(width: dog.width * size.width, height: dog.height * size.height)
             .position(x: dog.midX * size.width, y: dog.midY * size.height)
         let top = dog.minY * size.height
         let y = top > 28 ? top - 14 : min(size.height - 13, dog.maxY * size.height + 14)
         let width = min(size.width, 240)
         HStack(spacing: 5) {
-            if let score = monitor.dogScore {
-                Text("Dog \(score.formatted(.percent.precision(.fractionLength(1))))").fixedSize()
-                Text("·")
-            }
-            if let best = match.best {
-                Text("\(match.percent)% in \(best.name)").foregroundStyle(tint).lineLimit(1)
+            if tracking {
+                Label("Tracking shape", systemImage: "viewfinder").foregroundStyle(tint)
             } else {
-                Text("0% overlap").foregroundStyle(tint)
+                if let score = monitor.dogScore {
+                    Text("Dog \(score.formatted(.percent.precision(.fractionLength(1))))").fixedSize()
+                    Text("·")
+                }
+                if let best = match.best {
+                    Text("\(match.percent)% in \(best.name)").foregroundStyle(tint).lineLimit(1)
+                } else {
+                    Text("0% overlap").foregroundStyle(tint)
+                }
             }
         }
         .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)

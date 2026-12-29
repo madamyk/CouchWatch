@@ -238,7 +238,7 @@ struct DashboardSidebar<Controls: View>: View {
         .background(palette.subtle, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func sightingRow(_ sighting: Monitor.Sighting) -> some View {
+    private func sightingRow(_ sighting: VisitObservation.Sighting) -> some View {
         let color = Accent(sighting.area.color).color
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
@@ -266,7 +266,7 @@ struct DashboardSidebar<Controls: View>: View {
                     Text(exit).font(.callout).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 4) {
-                    ForEach(0..<Tracker.requiredChecks, id: \.self) { i in
+                    ForEach(0..<Tracker.entryChecksRequired, id: \.self) { i in
                         Capsule().fill(i < sighting.checks ? color : Color.primary.opacity(0.12)).frame(height: 3)
                     }
                 }

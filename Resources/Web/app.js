@@ -172,6 +172,7 @@ $('slider').oninput = () => { selectedSound = null; scrub(); };
 $('snapshot').onerror = hideSnapshot;
 const indicators = {
   confirmed: ['Visit confirmed', 'm6.8 12 3.5 3.5 7-7.5'],
+  likelyPresent: ['Likely still here', 'M3 12Q12 -1 21 12Q12 25 3 12ZM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0'],
   checking: ['Checking again', 'M12 6.5V12l3.8 2.3'],
   notDetected: ['Dog not detected'],
   outside: ['Dog outside marked areas', 'M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14'],
@@ -481,6 +482,7 @@ $('arm').onclick = async () => {
 };
 const visitHints = {
   confirmed:'A visit has been confirmed in this area.',
+  likelyPresent:'The shape still matches the last sighting. The visit continues while the camera checks for your dog.',
   checking:'Checking again before confirming a change.',
   notDetected:'The last camera check didn’t find a dog.',
   outside:'A dog is visible outside the marked areas.',

@@ -22,7 +22,7 @@ final class WatchTests: XCTestCase {
     func testVisitAndSinglePhoto() throws {
         var tracker = Tracker()
         var photos = 0
-        let observations: [Evidence] = [.on,.on,.off, .on,.on,.on,.unknown,.on, .off,.off,.off]
+        let observations: [Evidence] = [.on,.unknown,.off, .on,.on,.on,.unknown,.on, .off,.off,.off]
         var last: Visit?
         for (i,sample) in observations.enumerated() {
             last = tracker.sample(sample, at:time(i*2)) { photos += 1; return Data([1]) }
@@ -42,17 +42,18 @@ final class WatchTests: XCTestCase {
             var tracker = Tracker(interval: interval)
             var photos = 0
             var changes: [Visit] = []
-            for (i, event) in [Evidence.on, .on, .on, .on, .off, .off, .off].enumerated() {
+            for (i, event) in [Evidence.on, .on, .off, .off, .off].enumerated() {
                 let timestamp = base.addingTimeInterval(Double(i) * period)
                 if let visit = tracker.sample(event, at: timestamp, photo: { photos += 1; return Data([1]) }) {
                     changes.append(visit)
                 }
+                XCTAssertEqual(tracker.current != nil, (1...3).contains(i))
             }
             let closed = try XCTUnwrap(changes.last)
             XCTAssertEqual(photos, 1)
             XCTAssertEqual(closed.start, base)
             XCTAssertEqual(closed.reason, .exit)
-            XCTAssertEqual(closed.end, base.addingTimeInterval(4 * period))
+            XCTAssertEqual(closed.end, base.addingTimeInterval(2 * period))
             XCTAssertNil(tracker.current)
         }
     }
@@ -126,14 +127,14 @@ final class WatchTests: XCTestCase {
 
     func testGapBeforeAndDuringVisit() {
         var tracker = Tracker()
-        for i in [0,2,20,22] {
+        for i in [0,20] {
             XCTAssertNil(tracker.sample(.on, at:time(i)) { Data([1]) })
         }
-        XCTAssertEqual(tracker.sample(.on, at:time(24)) { Data([1]) }?.start, time(20))
+        XCTAssertEqual(tracker.sample(.on, at:time(22)) { Data([1]) }?.start, time(20))
         XCTAssertNil(tracker.sample(.unknown, at:time(30)) { Data() })
         let missing = tracker.sample(.unknown, at:time(36)) { Data() }
         XCTAssertEqual(missing?.reason,.lost)
-        XCTAssertEqual(missing?.end,time(24))
+        XCTAssertEqual(missing?.end,time(22))
     }
 
     func testTimerAndLimit() {
@@ -158,7 +159,7 @@ final class WatchTests: XCTestCase {
         let saved = try store.visits(now:time(86424))
         XCTAssertEqual(saved.count,1)
         XCTAssertEqual(saved.first?.reason,.stopped)
-        XCTAssertEqual(saved.first?.photo,Data([4]))
+        XCTAssertEqual(saved.first?.photo,Data([2]))
         XCTAssertTrue(try store.visits(now:time(86425)).isEmpty)
     }
 

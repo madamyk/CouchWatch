@@ -8,8 +8,8 @@
   <key>CFBundleDisplayName</key><string>CouchWatch</string>
   <key>CFBundleName</key><string>CouchWatch</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleShortVersionString</key><string>0.2.4</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.2.5</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSMicrophoneUsageDescription</key><string>Use the microphone for local detection of barking, whimpering and howling or sound during live checks, according to your settings. Save short audio clips for detected episodes when enabled.</string>
   <key>NSCameraUsageDescription</key><string>Preview the camera and optionally detect your dog in marked areas. CouchWatch saves a photo on this Mac for visits and for barking episodes when a dog is detected.</string>

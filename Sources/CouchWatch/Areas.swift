@@ -234,8 +234,14 @@ public struct WatchSession: Identifiable, Equatable {
 public struct AreaTracker {
     private let session: WatchSession
     private var trackers: [Tracker]
+    // Two sightings can qualify a new area one check before the old one
+    // confirms departure. Keep this arrival private until the move is settled.
+    private var pendingMove: (index: Int, tracker: Tracker)?
     public var interval: DetectionInterval {
-        didSet { for i in trackers.indices { trackers[i].interval = interval } }
+        didSet {
+            for i in trackers.indices { trackers[i].interval = interval }
+            pendingMove?.tracker.interval = interval
+        }
     }
 
     public init(session: WatchSession, interval: DetectionInterval) {
@@ -247,6 +253,7 @@ public struct AreaTracker {
     public var current: Visit? { trackers.compactMap(\.current).first }
 
     public var pendingEntry: (area: WatchArea, checks: Int)? {
+        if let pendingMove { return (session.areas[pendingMove.index], Tracker.entryChecksRequired) }
         guard let i = trackers.firstIndex(where: { $0.entryChecks > 0 }) else { return nil }
         return (session.areas[i], trackers[i].entryChecks)
     }
@@ -257,8 +264,11 @@ public struct AreaTracker {
     }
 
     public mutating func sample(area: WatchArea?, evidence: Evidence, at date: Date,
-                                saveExitPhotos: Bool = true, photo: () -> Data) -> [Visit] {
-        var captured: Data?
+                                occupancy: VisitOccupancy? = nil, saveExitPhotos: Bool = true, photo: () -> Data) -> [Visit] {
+        let move = pendingMove
+        pendingMove = nil
+        // A direct move shares the arrival photo with the preceding exit.
+        var captured = move?.tracker.current.flatMap { $0.area.id == area?.id ? $0.photo : nil }
         func snapshot() -> Data {
             if let captured { return captured }
             let data = photo()
@@ -266,20 +276,38 @@ public struct AreaTracker {
             return data
         }
         var changes: [Visit] = []
-        for i in trackers.indices {
+        // Resolve the old area first, regardless of layout order.
+        let active = trackers.firstIndex(where: { $0.current != nil })
+        var order = Array(trackers.indices)
+        if let active { order.swapAt(0, active) }
+        for i in order {
             let input: Evidence = area.map { $0.id == session.areas[i].id ? .on : .off } ?? evidence
-            if var visit = trackers[i].sample(input, at: date, photo: snapshot) {
-                if saveExitPhotos, visit.reason == .exit {
-                    let image = snapshot()
-                    if !image.isEmpty { visit.exitPhoto = image }
-                }
-                changes.append(visit)
+            var arrival: Visit?
+            if let move, move.index == i, changes.first?.reason == .exit {
+                trackers[i] = move.tracker
+                arrival = move.tracker.current
             }
+            var next = trackers[i]
+            let update = next.sample(input, at: date, occupancy: i == active ? occupancy : nil, photo: snapshot)
+            if let active, active != i, trackers[active].current != nil, next.current != nil {
+                pendingMove = (i, next)
+                continue
+            }
+            trackers[i] = next
+            // The departure check can already be the first check outside
+            // the new area. Its two verified sightings still count.
+            guard var visit = update ?? arrival else { continue }
+            if saveExitPhotos, visit.reason == .exit {
+                let image = snapshot()
+                if !image.isEmpty { visit.exitPhoto = image }
+            }
+            changes.append(visit)
         }
         return changes
     }
 
     public mutating func finish(_ reason: EndReason, at date: Date) -> [Visit] {
+        pendingMove = nil
         var closed: [Visit] = []
         for i in trackers.indices {
             if let visit = trackers[i].finish(reason, at: date) { closed.append(visit) }

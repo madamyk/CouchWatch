@@ -19,6 +19,7 @@ final class SimulatedCamera: CameraSource {
     }
     func setTracking(_ schedule: DetectionSchedule) { self.schedule = schedule }
     func stream(to view: LiveCapture?) {}
+    func follow(_ frame: Frame?) {}
     func stop() { receive = nil }
 
     @MainActor func preparePreview(_ monitor: Monitor) async throws {
@@ -33,7 +34,8 @@ final class SimulatedCamera: CameraSource {
     @MainActor func send(_ image: CGImage, at time: Date = Date(), detection: UUID?, result: DogDetection? = nil) async {
         let box = CGRect(x: 0.4, y: 0.35, width: 0.2, height: 0.32)
         let check = result ?? DogDetection(box: box, summary: "dog label 61.6% · 20% of frame width · 28 ms", dogScore: 0.616)
-        receive?(.success(Frame(image: image, time: time, detection: check, detectionID: detection, cameraID: "test")))
+        receive?(.success(Frame(image: image, time: time, detection: check, detectionID: detection,
+                                cameraID: "test", appearance: VisitImage(image))))
         // The monitor dispatches camera callbacks onto the main queue.
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
@@ -291,7 +293,7 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(monitor.phase, .armed)
     }
 
-    @MainActor func testTwoSightingsThenMissStayVisibleWithoutRecordingAVisit() async throws {
+    @MainActor func testOneSightingThenMissStaysVisibleWithoutRecordingAVisit() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -308,23 +310,21 @@ final class TrackingTests: XCTestCase {
         await monitor.arm()
         XCTAssertEqual(camera.id, id)
         let start = Date()
-        for i in 0...1 {
-            await camera.send(image, at: start.addingTimeInterval(Double(i * 2)), detection: id)
-            XCTAssertEqual(monitor.sighting?.checks, i + 1)
-            XCTAssertEqual(monitor.sighting?.area.name, "Bed")
-            XCTAssertTrue(monitor.observation.contains("Confirming visit \(i + 1)/3"))
-        }
-        await camera.send(image, at: start.addingTimeInterval(4), detection: id, result: .evaluate([]))
+        await camera.send(image, at: start, detection: id)
+        XCTAssertEqual(monitor.sighting?.checks, 1)
+        XCTAssertEqual(monitor.sighting?.area.name, "Bed")
+        XCTAssertTrue(monitor.observation.contains("Confirming visit 1/2"))
+        await camera.send(image, at: start.addingTimeInterval(2), detection: id, result: .evaluate([]))
         XCTAssertTrue(monitor.visits.isEmpty)
         XCTAssertEqual(monitor.sighting?.pending, false)
-        XCTAssertEqual(monitor.sighting?.date, start.addingTimeInterval(2))
+        XCTAssertEqual(monitor.sighting?.date, start)
         XCTAssertEqual(monitor.sighting?.dogScore, 0.616)
         XCTAssertNil(monitor.dogScore)
-        XCTAssertTrue(DebugLog.shared.entries.last?.message.contains("reset after 2/3") == true)
-        for i in 3...5 { await camera.send(image, at: start.addingTimeInterval(Double(i * 2)), detection: id) }
+        XCTAssertTrue(DebugLog.shared.entries.last?.message.contains("reset after 1/2") == true)
+        for i in 2...3 { await camera.send(image, at: start.addingTimeInterval(Double(i * 2)), detection: id) }
         XCTAssertNil(monitor.sighting)
         XCTAssertEqual(monitor.visits.count, 1)
-        XCTAssertEqual(try XCTUnwrap(monitor.visits.first).start.timeIntervalSince(start), 6, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(monitor.visits.first).start.timeIntervalSince(start), 4, accuracy: 0.000001)
     }
 
     @MainActor func testVisionErrorKeepsCameraRunningAndResetsPendingEntry() async throws {
@@ -343,23 +343,21 @@ final class TrackingTests: XCTestCase {
         await monitor.arm()
         let start = Date()
         await camera.send(image, at: start, detection: id)
-        await camera.send(image, at: start.addingTimeInterval(2), detection: id)
         let failure = DogDetection(box: nil, summary: "Vision error 9", failed: true)
-        await camera.send(image, at: start.addingTimeInterval(4), detection: id, result: failure)
+        await camera.send(image, at: start.addingTimeInterval(2), detection: id, result: failure)
         XCTAssertEqual(monitor.phase, .armed)
         XCTAssertTrue(monitor.image === image)
         XCTAssertNil(monitor.dog)
         XCTAssertTrue(monitor.observation.contains("unavailable"))
         XCTAssertEqual(monitor.phoneObservation.title, "Detection unavailable")
         XCTAssertEqual(monitor.phoneObservation.indicator, .unavailable)
-        XCTAssertEqual(DebugLog.shared.entries.last?.message, "Visit reset after 2/3 · Vision error 9")
+        XCTAssertEqual(DebugLog.shared.entries.last?.message, "Visit reset after 1/2 · Vision error 9")
         XCTAssertEqual(monitor.sighting?.pending, false)
         await camera.send(image, at: start.addingTimeInterval(6), detection: id)
         XCTAssertNotNil(monitor.dog)
         XCTAssertFalse(monitor.observation.contains("unavailable"))
         XCTAssertTrue(monitor.visits.isEmpty)
         await camera.send(image, at: start.addingTimeInterval(8), detection: id)
-        await camera.send(image, at: start.addingTimeInterval(10), detection: id)
         XCTAssertEqual(monitor.visits.count, 1)
     }
 
@@ -545,11 +543,11 @@ final class TrackingTests: XCTestCase {
         let original = try XCTUnwrap(camera.id)
         let start = Date().addingTimeInterval(-2)
         await camera.send(image, at: start, detection: original)
-        XCTAssertEqual(monitor.observation, "Francesco is on the couch · Confirming visit 1/3")
+        XCTAssertEqual(monitor.observation, "Francesco is on the couch · Confirming visit 1/2")
         XCTAssertEqual(monitor.phoneObservation.title, "Francesco is on the couch")
         XCTAssertEqual(monitor.phoneObservation.indicator, .checking)
         monitor.dogName = "  "
-        XCTAssertEqual(monitor.observation, "Your dog is on the couch · Confirming visit 1/3")
+        XCTAssertEqual(monitor.observation, "Your dog is on the couch · Confirming visit 1/2")
         monitor.dogName = "Francesco"
         await camera.send(image, at: start.addingTimeInterval(2), detection: original)
         try await Task.sleep(for: .seconds(2))

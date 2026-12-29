@@ -1,44 +1,17 @@
 import SwiftUI
 import CouchWatch
 
-enum DogObservation {
-    case waiting, watching, unavailable, notDetected, rechecking, offCouch, onCouch, visiting
-
-    func text(name: String, area: String = "Couch", multiple: Bool = false) -> String {
-        let place = ["couch","bed","sofa"].contains(area.lowercased()) ? "the " + area.lowercased() : area
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let subject = trimmed.isEmpty ? "Your dog" : trimmed
-        switch self {
-        case .waiting: return "Waiting for camera"
-        case .watching: return multiple ? "Watching all areas" : "Watching \(place)"
-        case .unavailable: return "Detection unavailable · Retrying"
-        case .notDetected: return "No dog detected on this check"
-        case .rechecking: return "Checking again · \(area) visit still open"
-        case .offCouch: return multiple ? "\(subject) is outside the marked areas" : "\(subject) is off \(place)"
-        case .onCouch: return "\(subject) is on \(place)"
-        case .visiting: return "\(subject) is on \(place) · Visit in progress"
-        }
-    }
-}
-
-struct PhoneObservation {
-    enum Indicator: String { case confirmed, checking, notDetected, outside, unavailable }
-    let title: String
-    var indicator: Indicator?
-}
-
 @MainActor final class Monitor: ObservableObject {
     enum Phase { case idle, preparing, armed }
 
     @Published var showingLogs = false
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var image: CGImage?
-    @Published private var detection: DogDetection?
-    var dog: CGRect? { detection?.box }
+    @Published private(set) var latest = VisitObservation()
+    var dog: CGRect? { latest.detection?.box }
     var areaMatch: WatchArea.Location { WatchArea.location(dog, in: areas) }
-    var dogScore: Float? { dog == nil ? nil : detection?.dogScore }
+    var dogScore: Float? { latest.dogScore }
     @Published private var detectionID: UUID?
-    @Published private var assessment: DogObservation = .waiting
     @Published var dogName: String {
         didSet { defaults.set(dogName, forKey: "dogName") }
     }
@@ -261,60 +234,8 @@ struct PhoneObservation {
         let title = "CouchWatch"
         return name.isEmpty ? title : "\(name) \(title)"
     }
-    struct Sighting {
-        let area: WatchArea
-        let date: Date
-        let checks: Int
-        let dogScore: Float?
-        var pending: Bool
-        var progress: String { "\(checks)/\(Tracker.requiredChecks)" }
-    }
-    @Published private(set) var sighting: Sighting?
-    var exitProgress: String? {
-        guard phase == .armed, let exit = tracker?.pendingExit else { return nil }
-        return "\(exit.area.name) · Confirming exit \(exit.checks)/\(Tracker.requiredChecks)"
-    }
-    private var observedArea: String?
-    private func observationText(_ state: DogObservation) -> String {
-        state.text(name: dogName, area: observedArea ?? areas.first?.name ?? "Couch", multiple: areas.count > 1)
-    }
-
-    var phoneObservation: PhoneObservation {
-        guard trackingEnabled else { return PhoneObservation(title: "Camera only") }
-        switch assessment {
-        case .visiting:
-            return PhoneObservation(title: observationText(.onCouch), indicator: .confirmed)
-        case .rechecking:
-            return PhoneObservation(title: "Checking " + (observedArea ?? "again"), indicator: .checking)
-        case .notDetected:
-            return PhoneObservation(title: "Dog not detected", indicator: .notDetected)
-        case .offCouch:
-            return PhoneObservation(title: observationText(.offCouch), indicator: tracker?.pendingExit == nil ? .outside : .checking)
-        case .unavailable:
-            return PhoneObservation(title: "Detection unavailable", indicator: .unavailable)
-        default:
-            let checking = sighting?.pending == true || tracker?.pendingExit != nil
-            return PhoneObservation(title: observationText(assessment), indicator: checking ? .checking : nil)
-        }
-    }
-
-    var observation: String {
-        guard trackingEnabled else { return "Camera only · Tracking off" }
-        // Preview edits change the match immediately, without counting another sample.
-        if phase == .preparing, dog != nil {
-            let match = areaMatch
-            if let best = match.best { return "\(match.percent)% in \(best.name) · " + (match.area == nil ? "Needs 50%" : "In area") }
-            return "Outside marked areas · 0% overlap"
-        }
-        if let exitProgress {
-            if let sighting, sighting.pending {
-                return exitProgress + " · \(sighting.area.name) entry \(sighting.progress)"
-            }
-            return exitProgress
-        }
-        let status = observationText(assessment)
-        if let sighting, sighting.pending { return status + " · Confirming visit \(sighting.progress)" }
-        return status
+    var pendingExit: (area: WatchArea, checks: Int)? {
+        phase == .armed ? tracker?.pendingExit : nil
     }
     var trackingEnabled: Bool {
         get { detectionID != nil }
@@ -335,16 +256,13 @@ struct PhoneObservation {
     private func applyTracking(_ newValue: Bool) {
         guard newValue != trackingEnabled else { return }
         diagnostic(.tracking, newValue ? "Tracking enabled" : "Tracking disabled")
+        presence = VisitPresence()
         barkCapture = BarkCapture()
         detectionID = newValue ? UUID() : nil
         guard phase != .idle else { return }
         if hasAccess { camera.setTracking(schedule) }
-        detection = nil
+        latest = VisitObservation(assessment: .watching)
         drawing = false
-        observedArea = nil
-        sighting = nil
-        lastDetection = nil
-        assessment = .watching
         if !newValue {
             do {
                 let now = Date()
@@ -361,7 +279,7 @@ struct PhoneObservation {
     @Published private(set) var visits: [Visit] = []
     @Published private(set) var countdown = 0
     @Published private(set) var lastFrame: Date?
-    @Published private(set) var lastDetection: Date?
+    var lastDetection: Date? { latest.date }
     static let durations = [1, 15, 30, 60, 120, 180, 240, 300, 360]
     @Published var minutes: Int {
         didSet { defaults.set(minutes, forKey: "watchMinutes") }
@@ -434,6 +352,7 @@ struct PhoneObservation {
     private var ticker: Timer?
     private var activity: NSObjectProtocol?
     private var tracker: AreaTracker?
+    private var presence = VisitPresence()
     private var history: History?
     private var generation = UUID()
     private var lastUpdate = ContinuousClock.now
@@ -578,7 +497,7 @@ struct PhoneObservation {
         phase = .preparing
         timer = WatchTimer(seconds: min(120, Double(standby?.timing.limit?.remaining() ?? 120)))
         countdown = timer?.remaining() ?? 0
-        assessment = .waiting
+        latest = VisitObservation()
         let token = generation
         Task {
             guard generation == token, phase == .preparing else { return }
@@ -667,24 +586,12 @@ struct PhoneObservation {
         }
         guard let detectionID, frame.detectionID == detectionID, let result = frame.detection else { return }
         if phase == .armed { energy.recordCheck(failed: result.failed) }
-        lastDetection = frame.time
-        detection = result
-        let match = areaMatch
+        let match = WatchArea.location(result.box, in: areas)
         let area = match.area, evidence = match.evidence
-        var location = ""
-        if let best = match.best, let index = areas.firstIndex(where: { $0.id == best.id }) {
-            location = "Area \(index + 1) · \(match.percent)% overlap · "
-            if area == nil { location += "Below 50% · " }
-        } else if evidence == .off {
-            location = "Outside marked areas · 0% overlap · "
-        }
-        observedArea = area?.name
-        switch evidence {
-        case .unknown: assessment = result.failed ? .unavailable : .notDetected
-        case .off: assessment = .offCouch
-        case .on: assessment = .onCouch
-        }
+        var sample = VisitObservation(detection: result, date: frame.time, sighting: sighting)
+        let location = sample.assess(match, in: areas)
         guard phase == .armed, session != nil else {
+            latest = sample
             diagnostic(.tracking, location + result.summary)
             return
         }
@@ -696,36 +603,19 @@ struct PhoneObservation {
         }
         let previous = tracker?.current?.id
         let previousExit = tracker?.pendingExit
-        let changes = tracker?.sample(area: area, evidence: evidence, at: frame.time, saveExitPhotos: saveExitPhotos) {
+        let visual = presence.match(frame, visit: tracker?.current)
+        let changes = tracker?.sample(area: area, evidence: evidence, at: frame.time,
+                                      occupancy: visual?.occupancy, saveExitPhotos: saveExitPhotos) {
             NSBitmapImageRep(cgImage: frame.image).representation(using: .jpeg, properties: [.compressionFactor: 0.76]) ?? Data()
         } ?? []
-        var progress = ""
-        if let pending = tracker?.pendingEntry {
-            sighting = Sighting(area: pending.area, date: frame.time, checks: pending.checks,
-                                dogScore: dogScore, pending: true)
-            progress = "Confirming visit \(pending.checks)/\(Tracker.requiredChecks) · "
-        } else if let area, tracker?.current?.area.id == area.id {
-            sighting = nil
-            assessment = .visiting
-        } else if let last = sighting {
-            if last.pending { progress = "Visit reset after \(last.progress) · " }
-            // A newer detection outside the area supersedes an old partial visit.
-            if dog != nil || frame.time.timeIntervalSince(last.date) > Double(detectionInterval.rawValue) + 2 {
-                sighting = nil
-            } else {
-                sighting?.pending = false
-            }
-        }
-        if let exit = tracker?.pendingExit {
-            progress += "Confirming exit \(exit.checks)/\(Tracker.requiredChecks) · "
-        } else if let previousExit, previous == tracker?.current?.id {
-            progress += "Exit reset after \(previousExit.checks)/\(Tracker.requiredChecks) · "
-        }
-        if !result.failed, dog == nil, let open = tracker?.current {
-            observedArea = open.area.name
-            assessment = .rechecking
-            progress += "Visit still open · "
-        }
+        let current = tracker?.current
+        presence.observe(frame, areas: session.areas, matched: area, visit: current)
+        if let current, current.area.id == area?.id { camera.follow(frame) }
+        else if previous != current?.id { camera.follow(nil) }
+        let progress = sample.updateProgress(tracker, area: area, interval: detectionInterval,
+                                             previousVisit: previous, previousExitChecks: previousExit?.checks,
+                                             visual: visual)
+        latest = sample
         diagnostic(.tracking, location + progress + result.summary)
         if !changes.isEmpty {
             try history?.record(changes, session: session.id, at: frame.time,
@@ -792,11 +682,7 @@ struct PhoneObservation {
         energy = WatchEnergy()
         sampleEnergy()
         updateDogSoundSource()
-        sighting = nil
-        lastDetection = nil
-        detection = nil
-        observedArea = nil
-        assessment = .watching
+        latest = VisitObservation(assessment: .watching)
         timer = watchTimer
         stopAt = nil
         countdown = timer?.remaining() ?? 0
@@ -850,12 +736,11 @@ struct PhoneObservation {
         remote.endLive()
         generation = UUID()
         camera.stop()
+        presence = VisitPresence()
         image = nil
         key = nil
-        detection = nil
+        latest = VisitObservation()
         lastFrame = nil
-        sighting = nil
-        lastDetection = nil
         phase = .idle
         hasAccess = false
         drawing = false

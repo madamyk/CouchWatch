@@ -69,6 +69,8 @@ public enum DetectionInterval: Int, CaseIterable {
 }
 
 public enum Evidence { case on, off, unknown }
+/// Visual evidence about a visit that has already been confirmed by dog recognition.
+public enum VisitOccupancy { case occupied, empty }
 public enum EndReason: String { case exit, lost, stopped, interrupted, trackingOff, paused }
 
 public struct Visit: Identifiable {
@@ -94,7 +96,8 @@ public struct Visit: Identifiable {
 }
 
 public struct Tracker {
-    public static let requiredChecks = 3
+    public static let entryChecksRequired = 2
+    public static let exitChecksRequired = 3
     var entryChecks: Int { current == nil ? count : 0 }
     var exitChecks: Int { current == nil ? 0 : count }
     public private(set) var current: Visit?
@@ -116,30 +119,37 @@ public struct Tracker {
     // Allow capture jitter and the previous cadence on the first sample
     // after a settings change. Allow a full three-check exit sequence.
     private var spacing: TimeInterval { Double(max(interval.rawValue, lastInterval.rawValue)) }
-    private var lostAfter: TimeInterval { max(10, Double(Self.requiredChecks) * spacing + 2) }
+    private var lostAfter: TimeInterval { max(10, Double(Self.exitChecksRequired) * spacing + 2) }
 
     // Supply the image lazily. Encoding only happens once on confirmation.
-    public mutating func sample(_ evidence: Evidence, at now: Date, photo: () -> Data) -> Visit? {
+    public mutating func sample(_ evidence: Evidence, at now: Date, occupancy: VisitOccupancy? = nil,
+                                photo: () -> Data) -> Visit? {
         defer { previous = now; lastInterval = interval }
         if let previous, now.timeIntervalSince(previous) > spacing + 2 { resetCandidate() }
+        var input = evidence
+        if current != nil, evidence == .unknown, let occupancy {
+            input = occupancy == .occupied ? .on : .off
+        }
         // During a timely exit sequence, another sighting either advances
         // the exit or cancels it. A return must not split the visit.
-        let resolvingExit = exitChecks > 0 && evidence != .unknown
+        let resolvingExit = exitChecks > 0 && input != .unknown
         if let open = current, !resolvingExit, now.timeIntervalSince(open.lastSeen) > lostAfter {
             let closed = finish(.lost, at: open.lastSeen)
             if evidence == .on { candidate = now; count = 1 }
             return closed
         }
-        guard evidence != .unknown else { resetCandidate(); return nil }
+        guard input != .unknown else { resetCandidate(); return nil }
 
-        if (current != nil) == (evidence == .on) {
+        if (current != nil) == (input == .on) {
             resetCandidate()
             current?.lastSeen = now
             return current
         }
         if candidate == nil { candidate = now }
         count += 1
-        guard count >= Self.requiredChecks, let first = candidate, now.timeIntervalSince(first) >= 3.9 else { return nil }
+        let required = current == nil ? Self.entryChecksRequired : Self.exitChecksRequired
+        let minimumSpan = Double((required - 1) * DetectionInterval.two.rawValue) - 0.1
+        guard count >= required, let first = candidate, now.timeIntervalSince(first) >= minimumSpan else { return nil }
         if current != nil { return finish(.exit, at: first) }
         resetCandidate()
         current = Visit(id: UUID(), session: session, start: first, lastSeen: now, photo: photo(), area: area)

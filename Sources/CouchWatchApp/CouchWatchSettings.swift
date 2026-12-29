@@ -179,15 +179,15 @@ struct VisitTrackingSettings: View {
                     .accessibilityLabel("Check interval")
                 if mode == .settings {
                     Text(monitor.trackingEnabled
-                        ? "Visits take about \(monitor.detectionInterval.rawValue * 2)s to confirm."
+                        ? "Visits take about \(monitor.detectionInterval.rawValue)s to confirm."
                         : "Applies when you turn on tracking.")
                         .font(.callout).foregroundStyle(.secondary)
-                        .help("Three checks confirm a visit. Longer intervals can miss short visits.")
+                        .help("Two checks confirm arrival and three confirm departure. Longer intervals can miss short visits.")
                 }
             }
-            if monitor.trackingEnabled && (monitor.watchLength(at: Date()) ?? 0) <= Double(monitor.detectionInterval.rawValue * 2)
+            if monitor.trackingEnabled && (monitor.watchLength(at: Date()) ?? 0) <= Double(monitor.detectionInterval.rawValue)
                 && monitor.phase != .armed && monitor.standby == nil {
-                Text("Choose a longer watch or shorter interval to allow three checks.")
+                Text("Choose a longer watch or shorter interval to allow two checks.")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }

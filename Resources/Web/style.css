@@ -31,6 +31,7 @@ h2 {font-size:clamp(23px,6.6vw,32px);line-height:1.15;letter-spacing:-.75px;over
 .statusIcon {display:block;width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .statusIcon.confirmed,.statusIcon.checking {background:currentColor;border-radius:50%;stroke:var(--ink);stroke-width:2.5}
 .statusIcon.confirmed {color:#56e58c}
+.statusIcon.likelyPresent {color:var(--wave)}
 .statusIcon.checking {color:#ffaf52}
 .statusIcon.notDetected {position:relative;color:var(--muted)}
 .statusIcon.notDetected::before,.statusIcon.notDetected::after {content:"";position:absolute;background:currentColor}

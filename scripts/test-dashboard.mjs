@@ -128,7 +128,7 @@ await events.pageshow();
 assert.equal($('observation').textContent, 'Francesco is on the couch');
 assert.equal($('visitIndicator').className, 'confirmed');
 assert.equal($('visitIndicator')['aria-label'], 'Visit confirmed');
-for (const [name, description] of [['notDetected','Dog not detected'],['outside','Dog outside marked areas'],['unavailable','Detection unavailable']]) {
+for (const [name, description] of [['likelyPresent','Likely still here'],['notDetected','Dog not detected'],['outside','Dog outside marked areas'],['unavailable','Detection unavailable']]) {
   state.visitIndicator = name;
   await events.pageshow();
   assert.equal($('visitIndicator').hidden, false);
