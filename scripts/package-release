@@ -1,6 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+for option in "$@"; do
+    case "$option" in
+        --debug|-c|--configuration|--configuration=*|-cdebug)
+            echo "package-release always builds a release. Use scripts/build-app --debug for local debugging." >&2
+            exit 2
+            ;;
+    esac
+done
 scripts/build-app "$@"
 app=.build/CouchWatch.app
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
@@ -15,7 +23,7 @@ trap 'rm -rf "$stage"' EXIT
 ditto --norsrc --noextattr "$app" "$stage/CouchWatch.app"
 xattr -cr "$stage/CouchWatch.app"
 
-# Re-sign in the clean local directory if scripts/build-app failed or if xattrs were stripped post-sign
+# Re-sign the clean staged copy after stripping extended attributes.
 # (Replace "-" with your Developer ID identity if distributing outside your Mac)
 codesign --force --deep --sign - "$stage/CouchWatch.app"
 

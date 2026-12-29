@@ -174,6 +174,15 @@ final class SetupTests: XCTestCase {
         }
         XCTAssertFalse(store.resumeOnLaunch)
         XCTAssertFalse(store.hasPairing)
+
+        // Disabling access revokes the old pairing. A fresh setup defaults on again.
+        try await withServe(restoring: store) { remote, _ in
+            let code = try XCTUnwrap(remote.access?.code)
+            XCTAssertEqual(remote.respond(try request("POST /pair", ["X-Pair-Code": code])).status, 204)
+            for _ in 0..<100 where remote.savingPairing { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(remote.resumeOnLaunch)
+            XCTAssertTrue(store.resumeOnLaunch)
+        }
     }
 
     @MainActor func testManagedRelaunchResumesOnlyWhenRequested() async throws {

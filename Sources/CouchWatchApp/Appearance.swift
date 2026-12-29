@@ -158,29 +158,66 @@ struct AppearanceSettings: View {
         ("Honey", 0xEEAF52), ("Chestnut", 0xA65936), ("Cream", 0xFFEAC1)
     ]
 
+    private func sampleWindow(_ scheme: ColorScheme) -> some View {
+        let colors = DogPalette(scheme: scheme, rgb: rgb, titleBarRGB: titleBarRGB)
+        return VStack(spacing: 0) {
+            HStack(spacing: 3) {
+                ForEach(0..<3) { _ in
+                    Circle().fill(colors.onChrome.opacity(0.55)).frame(width: 4, height: 4)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 7).frame(height: 15).background(colors.chrome, in: Rectangle())
+            VStack(spacing: 7) {
+                Image(systemName: "pawprint.fill").font(.system(size: 19)).foregroundStyle(colors.accent)
+                Capsule().fill(colors.fill).frame(width: 42, height: 5)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(colors.surface, in: Rectangle())
+        }
+    }
+
+    private func preview(_ mode: CameraAppearance, selected: Bool) -> some View {
+        ZStack {
+            sampleWindow(mode.scheme ?? .light)
+            if mode == .system {
+                sampleWindow(.dark).mask {
+                    HStack(spacing: 0) { Color.clear; Color.black }
+                }
+            }
+        }
+        .frame(height: 76)
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(selected ? palette.accent : Color.primary.opacity(0.16), lineWidth: selected ? 2 : 1)
+        }
+        .accessibilityHidden(true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             Text("Appearance").font(.headline)
-            HStack(spacing: 4) {
+            HStack(spacing: 12) {
                 ForEach(CameraAppearance.allCases, id: \.self) { mode in
                     let selected = mode == appearance
                     Button { appearance = mode } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: mode.symbol)
-                            Text(mode.rawValue)
+                        VStack(spacing: 4) {
+                            preview(mode, selected: selected)
+                            HStack(spacing: 5) {
+                                Image(systemName: mode.symbol)
+                                Text(mode.rawValue)
+                            }
+                            .font(.callout.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 24)
+                            .foregroundStyle(selected ? palette.accent : .secondary)
                         }
-                        .font(.callout.weight(.medium))
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                        .foregroundStyle(selected ? palette.accent : .secondary)
-                        .background(selected ? palette.accent.opacity(0.13) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 7))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .padding(3).background(palette.inset, in: RoundedRectangle(cornerRadius: 10))
             HStack(spacing: 6) {
                 Text("Accent").font(.callout.weight(.medium)).fixedSize()
                 Spacer(minLength: 0)

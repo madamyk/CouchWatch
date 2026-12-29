@@ -97,6 +97,7 @@ public struct SessionReview {
         public fileprivate(set) var movedFrom: WatchArea? = nil
         public var id: String { visit.id.uuidString + (ending ? "-end" : "-start") }
         public var date: Date { ending ? visit.end ?? visit.lastSeen : visit.start }
+        public var hasPhoto: Bool { !ending || visit.hasExitPhoto }
         public var photo: Data? { ending ? visit.exitPhoto : visit.photo }
     }
 
@@ -111,7 +112,7 @@ public struct SessionReview {
         // The transfer event belongs to the next visit. Offer it as an exit
         // only if the previous visit actually saved that frame.
         public var exitPhotoEvent: Event? {
-            guard entry.visit.exitPhoto != nil else { return nil }
+            guard entry.visit.hasExitPhoto else { return nil }
             return outcome
         }
         public var id: UUID { interval.id }

@@ -18,7 +18,9 @@ import CouchWatch
                 #endif
                 .sheet(isPresented: $monitor.showingLogs) { DebugLogView() }
                 .modifier(CameraWindowStyle())
-                .task { await monitor.remote.resumeIfRequested() }
+                .task(id: monitor.canTrack) {
+                    if monitor.canTrack { await monitor.remote.resumeIfRequested() }
+                }
                 .onAppear { delegate.showDashboard = { openWindow(id: "watch") } }
                 .onDisappear { if monitor.phase == .preparing && !monitor.startingApprovedWatch { monitor.stop() } }
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in
@@ -41,14 +43,14 @@ import CouchWatch
             #endif
             CommandGroup(after: .toolbar) {
                 Button("Camera") { show(.camera) }.keyboardShortcut("1")
-                Button("History") { show(.timeline) }.keyboardShortcut("2")
+                Button("Activity") { show(.timeline) }.keyboardShortcut("2")
                 Button("Show Logs…", action: showLogs).keyboardShortcut("l", modifiers: [.command, .option])
             }
         }
 
         MenuBarExtra {
             Button("Show CouchWatch") { show(.camera) }
-            Button("History") { show(.timeline) }
+            Button("Activity") { show(.timeline) }
             Button("Settings…", action: showSettings)
             Button("Show Logs…", action: showLogs)
             #if DEBUG
@@ -115,7 +117,7 @@ import CouchWatch
 
 enum DashboardPage: String, CaseIterable {
     case camera = "Camera"
-    case timeline = "History"
+    case timeline = "Activity"
     case settings = "Settings"
 
     var icon: String {
@@ -191,9 +193,21 @@ struct Dashboard: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let issue = monitor.saveIssue {
+                HStack {
+                    Label(issue, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(monitor.hasPendingSave ? "Retry save" : "Reload Activity", action: monitor.retrySessionSave)
+                }
+                .padding(.horizontal, 22).padding(.vertical, 10)
+                .background(Color.orange.opacity(0.08))
+            }
             switch navigation.page {
-            case .camera, .settings:
+            case .camera:
                 camera
+            case .settings:
+                CouchWatchSettings(monitor: monitor)
             case .timeline:
                 SessionTimeline(monitor: monitor, selection: $navigation.session, pinned: $navigation.playhead)
             }
@@ -259,29 +273,89 @@ struct Dashboard: View {
 
     private var preparing: Bool { monitor.phase == .preparing && !monitor.startingApprovedWatch }
 
-    private var camera: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 18) {
-                cameraPreview
-                if let error = monitor.error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                } else if navigation.page == .camera, monitor.phase != .armed, monitor.standby == nil, monitor.watchLength(at: Date()) == nil {
-                    Text("Choose a new end time within the next six hours.").foregroundStyle(.orange)
+    @ViewBuilder private var camera: some View {
+        if monitor.phase == .idle {
+            restingCamera
+        } else {
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 18) {
+                    cameraPreview
+                    cameraWarning
                 }
+                .padding(22)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                dashboardPanel.frame(width: 326)
             }
-            .padding(22)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            DashboardSidebar(monitor: monitor, showSettings: navigation.page == .settings, idle: cameraIdle,
-                             selected: $selected, pendingDelete: $pendingDelete,
-                             chooseStopTime: { choosingStopTime = true },
-                             reviewLatest: { navigation.reviewLatest(event: $0) }) {
-                if preparing { preparationControls }
-                else { sessionControls }
-            }
-            .frame(width: 326)
         }
+    }
+
+    private var dashboardPanel: some View {
+        DashboardPanel(monitor: monitor,
+                       selected: $selected, pendingDelete: $pendingDelete,
+                       reviewLatest: { navigation.reviewLatest(event: $0) }) {
+            if preparing { preparationControls }
+            else { sessionControls }
+        }
+    }
+
+    @ViewBuilder private var cameraWarning: some View {
+        if let error = monitor.error {
+            Label(error, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        } else if navigation.page == .camera, monitor.phase != .armed, monitor.standby == nil, monitor.watchLength(at: Date()) == nil {
+            Text("Choose a new end time within the next six hours.").foregroundStyle(.orange)
+        }
+    }
+
+    private var restingCamera: some View {
+        GeometryReader { bounds in
+            let height = bounds.size.height
+            let compact = height < 590
+            let artworkHeight = min(220, max(110, height * (cameraIdle ? 0.28 : 0.21)))
+            ScrollView {
+                VStack(spacing: compact ? 16 : 28) {
+                    VStack(spacing: 8) {
+                        if let artwork = Self.artwork {
+                            Image(nsImage: artwork).resizable().scaledToFit()
+                                .frame(height: artworkHeight).accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "video.slash").font(.largeTitle).foregroundStyle(palette.accent)
+                        }
+                        if !cameraIdle {
+                            Text(monitor.paused ? "Watch paused" : "Ready for your iPhone")
+                                .font(.system(size: compact ? 24 : 28, weight: .bold, design: .rounded))
+                                .accessibilityAddTraits(.isHeader)
+                            Text(restingHint).foregroundStyle(.secondary)
+                        }
+                    }
+                    cameraWarning
+                    if cameraIdle {
+                        NewSessionSetup(monitor: monitor) { choosingStopTime = true }
+                    } else {
+                        dashboardPanel
+                            .frame(width: 480, height: max(monitor.paused ? 390 : 260, height * 0.48))
+                            .clipShape(RoundedRectangle(cornerRadius: 20))
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .padding(24)
+                .frame(maxWidth: .infinity, minHeight: height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background {
+                RadialGradient(colors: [palette.accent.opacity(0.13), .clear],
+                               center: UnitPoint(x: 0.5, y: 0.33), startRadius: 0, endRadius: height * 0.55)
+            }
+        }
+    }
+
+    private var restingHint: String {
+        if monitor.paused {
+            return monitor.standby?.pairing == nil ? "Camera and microphone off · Resume on this Mac." :
+                "Camera and microphone off · Resume here or on your iPhone."
+        }
+        return "Camera and microphone off · Open the dashboard to start."
     }
 
     private var header: some View {
@@ -304,7 +378,7 @@ struct Dashboard: View {
                             monitor.soundListening ? "Mic on · Dog sounds" :
                             monitor.soundIssue != nil && monitor.soundEnabled ? "Sound detection off" :
                             monitor.trackingEnabled ? "Monitoring" : "Camera on"
-                        Text(preparing || navigation.page == .timeline ? status + " · " + monitor.timeLeft : status)
+                        Text(preparing || navigation.page != .camera ? status + " · " + monitor.timeLeft : status)
                             .font(.callout.weight(.medium).monospacedDigit()).opacity(0.85)
                             .lineLimit(1).minimumScaleFactor(0.75)
                     }
@@ -359,25 +433,10 @@ struct Dashboard: View {
             } else {
                 RadialGradient(colors: palette.preview, center: UnitPoint(x: 0.5, y: 0.38), startRadius: 8, endRadius: 340)
                 VStack(spacing: 10) {
-                    if monitor.phase == .idle {
-                        if let artwork = Self.artwork {
-                            Image(nsImage: artwork).resizable().scaledToFit()
-                                .frame(maxWidth: 350, maxHeight: 190).accessibilityHidden(true)
-                        } else {
-                            Image(systemName: "video.slash").font(.largeTitle).foregroundStyle(palette.accent)
-                        }
-                        Text(monitor.paused ? "Watch paused" : monitor.standby == nil ? "Camera off" : "Ready for your iPhone")
-                            .font(.system(size: 21, weight: .bold, design: .rounded))
-                        Text(monitor.paused ? (monitor.standby?.pairing == nil ? "Camera and microphone off · Resume on this Mac." : "Camera and microphone off · Resume here or on your iPhone.") :
-                             monitor.standby != nil ? "Camera and microphone off · Open the dashboard to start." :
-                             "Preview the camera before starting a session.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ProgressView().controlSize(.small)
-                        Text(monitor.requestingSound ? "Waiting for microphone access" : "Waiting for camera").font(.headline)
-                        if monitor.startingApprovedWatch {
-                            Text("Starting your watch…").foregroundStyle(.secondary)
-                        }
+                    ProgressView().controlSize(.small)
+                    Text(monitor.requestingSound ? "Waiting for microphone access" : "Waiting for camera").font(.headline)
+                    if monitor.startingApprovedWatch {
+                        Text("Starting your watch…").foregroundStyle(.secondary)
                     }
                 }
                 .multilineTextAlignment(.center).padding(20)
@@ -522,35 +581,35 @@ struct EndSessionSheet: View {
     var body: some View {
         VStack(spacing: 10) {
             Text("End session?").font(.title2.bold())
-            Text("Both options save this session to History and turn off the camera and microphone.")
+            Text("This session will be saved to Activity.")
                 .foregroundStyle(.secondary)
             Button {
                 guard monitor.endRequest == request, monitor.endAndReturnToStandby() else { return }
                 dismiss()
             } label: {
-                Label("End & return to standby", systemImage: "iphone.radiowaves.left.and.right")
+                Label("Return to standby", systemImage: "iphone.radiowaves.left.and.right")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(PrimaryButtonStyle(.primary))
             .disabled(monitor.nextSessionTiming == nil || monitor.endRequest != request)
-            .padding(.top, 8)
-            Text(explanation).font(.callout).foregroundStyle(.secondary)
+            .help(explanation)
+            .accessibilityHint(Text(explanation))
+            .padding(.top, 6)
             Button(role: .destructive) {
                 guard monitor.endRequest == request else { return }
                 monitor.stop()
                 dismiss()
             } label: {
-                Label("End & turn off", systemImage: "power").frame(maxWidth: .infinity)
+                Label("Turn off", systemImage: "power").frame(maxWidth: .infinity)
             }
             .buttonStyle(PrimaryButtonStyle(.secondary))
-            .padding(.top, 6)
-            Text("Starting again requires setup on this Mac.")
-                .font(.callout).foregroundStyle(.secondary)
+            .help("Turn off the camera and microphone. Starting again requires setup on this Mac.")
+            .accessibilityHint("Starting again requires setup on this Mac.")
             Button("Cancel") { dismiss() }
                 .buttonStyle(.plain).keyboardShortcut(.cancelAction).padding(.top, 8)
         }
         .multilineTextAlignment(.center)
-        .padding(24).frame(width: 380)
+        .padding(24).frame(width: 330)
         .background(palette.surface)
         .onChange(of: monitor.endRequest, initial: true) { _, current in
             if current != request { dismiss() }

@@ -16,8 +16,8 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/$name.app"
 mkdir -p "$app/Contents/MacOS"
 mkdir -p "$app/Contents/Resources/Web"
-cp Resources/CouchWatch.icns Resources/RestingDog.svg "$app/Contents/Resources/"
-cp Resources/Web/{index.html,style.css,app.js,apple-touch-icon.png,walking-dog.svg} "$app/Contents/Resources/Web/"
+cp Resources/CouchWatch.icns Resources/RestingDog.svg Resources/Zara.png "$app/Contents/Resources/"
+cp Resources/Web/{index.html,style.css,activity.js,alerts.js,player.js,app.js,push.js,manifest.webmanifest,apple-touch-icon.png,walking-dog.svg} "$app/Contents/Resources/Web/"
 plutil -lint Resources/Info.plist
 cp Resources/Info.plist "$app/Contents/Info.plist"
 if [[ "$configuration" == debug ]]; then

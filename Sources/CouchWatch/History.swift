@@ -1,18 +1,34 @@
 import Foundation
 import SQLite3
 
-// Use on a single serial executor. Only one app instance should open the store.
+// Use on a single serial executor. The connection owns the store until it closes.
 public final class History {
     private var db: OpaquePointer?
+    private let photoCache = NSCache<NSString, NSData>()
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private var failure: NSError {
-        NSError(domain: "CouchWatch.History", code: 1, userInfo: [
+        if let db, [SQLITE_BUSY, SQLITE_LOCKED].contains(sqlite3_errcode(db)) {
+            return NSError(domain: "CouchWatch.History", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "History is in use. Quit the other copy of CouchWatch and try again."
+            ])
+        }
+        return NSError(domain: "CouchWatch.History", code: 1, userInfo: [
             NSLocalizedDescriptionKey: db.map { String(cString: sqlite3_errmsg($0)) } ?? "Cannot open visit history."
         ])
     }
 
     public init(path: String, now: Date = Date()) throws {
+        photoCache.countLimit = 24
+        photoCache.totalCostLimit = 8 * 1024 * 1024
         guard sqlite3_open(path, &db) == SQLITE_OK else { throw failure }
+        // Take ownership before migration or crash recovery. Exclusive locking
+        // mode keeps the file lock across commits and releases it on exit.
+        try statement("PRAGMA locking_mode=EXCLUSIVE") { q in
+            guard sqlite3_step(q) == SQLITE_ROW,
+                  String(cString: sqlite3_column_text(q, 0)) == "exclusive" else { throw failure }
+        }
+        try execute("BEGIN EXCLUSIVE")
+        try execute("COMMIT")
         try execute("PRAGMA foreign_keys = ON")
         try statement("PRAGMA secure_delete = ON") { q in
             guard sqlite3_step(q) == SQLITE_ROW, sqlite3_column_int(q, 0) == 1 else { throw failure }
@@ -95,8 +111,10 @@ public final class History {
                 try execute("PRAGMA user_version=7")
             }
         }
-        try execute("UPDATE sessions SET end=seen WHERE end IS NULL")
-        try execute("UPDATE visits SET end=seen, reason='interrupted' WHERE end IS NULL")
+        try transaction {
+            try execute("UPDATE sessions SET end=seen WHERE end IS NULL")
+            try execute("UPDATE visits SET end=seen, reason='interrupted' WHERE end IS NULL")
+        }
         try purge(now: now)
     }
 
@@ -147,6 +165,14 @@ public final class History {
         }
     }
 
+    private func requireSessionWrite() throws {
+        guard sqlite3_changes(db) == 1 else {
+            throw NSError(domain: "CouchWatch.History", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "History couldn’t save this event. Check that the session is still active."
+            ])
+        }
+    }
+
     public func record(_ changes: [Visit], session: UUID, at date: Date, ending: Bool = false,
                        outside: [DateInterval]? = nil, pauses: [WatchSession.Pause]? = nil) throws {
         try transaction {
@@ -160,6 +186,7 @@ public final class History {
                 if let breaks { blob(breaks, q, 4) }
                 sqlite3_bind_text(q, 5, session.uuidString, -1, transient)
             }
+            try requireSessionWrite()
         }
     }
 
@@ -169,6 +196,7 @@ public final class History {
             sqlite3_bind_double($0, 2, sound.time.timeIntervalSince1970)
             sqlite3_bind_text($0, 3, sound.kind.rawValue, -1, transient)
         }
+        try requireSessionWrite()
     }
 
     public func saveBarkPhoto(session: UUID, episode: Date, captured: Date, jpeg: Data) throws -> DogSound.Photo? {
@@ -299,7 +327,11 @@ public final class History {
         func bindID(_ q: OpaquePointer) {
             sqlite3_bind_text(q, 1, id.uuidString, -1, transient)
         }
+        var eligible = false
         try transaction {
+            // Apply the original deadlines before archive or restore can extend
+            // them. Commit the cleanup even when the target itself expired.
+            if action != .delete { try purgeExpired(now: now) }
             // Validate against the stored state, including empty and legacy watches.
             let finished = try statement("""
                 SELECT COUNT(*) > 0 AND COUNT(*) = COUNT(end) FROM (
@@ -311,11 +343,8 @@ public final class History {
                 guard sqlite3_step(q) == SQLITE_ROW else { throw failure }
                 return sqlite3_column_int(q, 0) == 1
             }
-            guard finished else {
-                throw NSError(domain: "CouchWatch.History", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "Only finished sessions still in History can be changed."
-                ])
-            }
+            guard finished else { return }
+            eligible = true
             switch action {
             case .archive:
                 try execute("""
@@ -332,16 +361,23 @@ public final class History {
                     sqlite3_bind_text(q, 2, id.uuidString, -1, transient)
                 }
             case .delete:
+                photoCache.removeAllObjects()
                 try execute("DELETE FROM dog_sounds WHERE session=?", bind: bindID)
                 try execute("DELETE FROM visits WHERE session=?", bind: bindID)
                 try execute("DELETE FROM sessions WHERE id=?", bind: bindID)
                 try execute("DELETE FROM archived_sessions WHERE id=?", bind: bindID)
             }
         }
+        guard eligible else {
+            throw NSError(domain: "CouchWatch.History", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Only finished sessions still in History can be changed."
+            ])
+        }
     }
 
     public func save(_ visit: Visit) throws {
-        guard !visit.photo.isEmpty else { throw NSError(domain: "CouchWatch.Photo", code: 1) }
+        let entry = visit.photo, exit = visit.exitPhoto
+        guard !entry.isEmpty else { throw NSError(domain: "CouchWatch.Photo", code: 1) }
         let area = try JSONEncoder().encode(visit.area)
         try execute("""
             INSERT INTO visits(id, session, start, seen, end, reason, photo, area, exitPhoto) VALUES(?,?,?,?,?,?,?,?,?)
@@ -353,38 +389,63 @@ public final class History {
             sqlite3_bind_double(q, 4, visit.lastSeen.timeIntervalSince1970)
             if let end = visit.end { sqlite3_bind_double(q, 5, end.timeIntervalSince1970) }
             if let reason = visit.reason { sqlite3_bind_text(q, 6, reason.rawValue, -1, transient) }
-            blob(visit.photo, q, 7)
+            blob(entry, q, 7)
             blob(area, q, 8)
-            if let image = visit.exitPhoto { blob(image, q, 9) }
+            if let exit { blob(exit, q, 9) }
         }
+        if visit.end != nil { photoCache.removeObject(forKey: (visit.id.uuidString + "-end") as NSString) }
     }
 
     public func delete(_ id: UUID) throws {
         try execute("DELETE FROM visits WHERE id=? AND end IS NOT NULL") {
             sqlite3_bind_text($0, 1, id.uuidString, -1, transient)
         }
+        photoCache.removeObject(forKey: id.uuidString as NSString)
+        photoCache.removeObject(forKey: (id.uuidString + "-end") as NSString)
     }
 
     public func purge(now: Date) throws {
-        try transaction {
-            for (table, key) in [("sessions", "id"), ("visits", "session")] {
-                try execute("""
-                    DELETE FROM \(table) WHERE end IS NOT NULL AND COALESCE(
-                        (SELECT expires FROM archived_sessions WHERE id=\(table).\(key)), end+86400
-                    ) <= ?
-                    """) { sqlite3_bind_double($0, 1, now.timeIntervalSince1970) }
-            }
-            try execute("DELETE FROM dog_sounds WHERE session NOT IN (SELECT id FROM sessions)")
+        try transaction { try purgeExpired(now: now) }
+    }
+
+    private func purgeExpired(now: Date) throws {
+        for (table, key) in [("sessions", "id"), ("visits", "session")] {
             try execute("""
-                DELETE FROM archived_sessions WHERE id NOT IN (SELECT id FROM sessions)
-                    AND id NOT IN (SELECT session FROM visits)
-                """)
+                DELETE FROM \(table) WHERE end IS NOT NULL AND COALESCE(
+                    (SELECT expires FROM archived_sessions WHERE id=\(table).\(key)), end+86400
+                ) <= ?
+                """) { sqlite3_bind_double($0, 1, now.timeIntervalSince1970) }
+            if sqlite3_changes(db) > 0 { photoCache.removeAllObjects() }
         }
+        try execute("DELETE FROM dog_sounds WHERE session NOT IN (SELECT id FROM sessions)")
+        try execute("""
+            DELETE FROM archived_sessions WHERE id NOT IN (SELECT id FROM sessions)
+                AND id NOT IN (SELECT session FROM visits)
+            """)
+    }
+
+    func visitPhoto(_ id: UUID, exit: Bool) -> Data? {
+        let key = (id.uuidString + (exit ? "-end" : "")) as NSString
+        if let cached = photoCache.object(forKey: key) { return cached as Data }
+        let column = exit ? "exitPhoto" : "photo"
+        let image: Data? = try? statement("SELECT \(column) FROM visits WHERE id=?") { q in
+            sqlite3_bind_text(q, 1, id.uuidString, -1, transient)
+            guard sqlite3_step(q) == SQLITE_ROW else { return nil }
+            return data(q, 0)
+        }
+        if let image, image.count <= photoCache.totalCostLimit {
+            photoCache.setObject(image as NSData, forKey: key, cost: image.count)
+        }
+        return image
     }
 
     public func visits(now: Date) throws -> [Visit] {
         try purge(now: now)
-        return try statement("SELECT id,session,start,seen,end,reason,photo,area,exitPhoto,(SELECT expires FROM archived_sessions WHERE id=visits.session) FROM visits ORDER BY start DESC") { q in
+        return try statement("""
+            SELECT id,session,start,seen,end,reason,area,exitPhoto IS NOT NULL,
+                   (SELECT expires FROM archived_sessions WHERE id=visits.session)
+            FROM visits ORDER BY start DESC
+            """) { q in
             var result: [Visit] = []
             while true {
                 switch sqlite3_step(q) {
@@ -392,14 +453,13 @@ public final class History {
                 case SQLITE_ROW:
                     func text(_ i: Int32) -> String { String(cString: sqlite3_column_text(q,i)) }
                     func date(_ i: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(q,i)) }
-                    guard let id = UUID(uuidString: text(0)), let session = UUID(uuidString: text(1)),
-                          let image = data(q,6) else { throw failure }
+                    guard let id = UUID(uuidString: text(0)), let session = UUID(uuidString: text(1)) else { throw failure }
                     let open = sqlite3_column_type(q,4) == SQLITE_NULL
                     result.append(Visit(id: id, session: session, start: date(2), lastSeen: date(3),
                             end: open ? nil : date(4), reason: open ? nil : EndReason(rawValue:text(5)),
-                            photo: image,
-                            area: try data(q,7).map { try JSONDecoder().decode(WatchArea.self, from: $0) } ?? .couch,
-                            exitPhoto: data(q,8), retentionDeadline: sqlite3_column_type(q,9) == SQLITE_NULL ? nil : date(9)))
+                            area: try data(q,6).map { try JSONDecoder().decode(WatchArea.self, from: $0) } ?? .couch,
+                            retentionDeadline: sqlite3_column_type(q,8) == SQLITE_NULL ? nil : date(8),
+                            store: self, storedExit: sqlite3_column_int(q,7) == 1))
                 default: throw failure
                 }
             }

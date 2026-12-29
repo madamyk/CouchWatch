@@ -1,13 +1,14 @@
 import Foundation
 import Security
 
-// Only a verifier is persisted. The browser credential, CSRF token and
+// Keychain holds a verifier and optional Web Push credentials. The browser cookie, CSRF token and
 // one-time QR/code are never written to disk by CouchWatch.
 struct SavedPairing: Codable, Equatable, Sendable {
     let id: UUID
     let host: String
     let login: String
     let verifier: Data
+    var push: PushSubscription? = nil
 }
 
 protocol PairingStorage: Sendable {
@@ -66,6 +67,8 @@ struct PairingKeychain: PairingStorage {
     private let storage: any PairingStorage
     private let queue = DispatchQueue(label: "CouchWatch.pairing")
     private let key = "remote.pairingID"
+    private let pushID = "remote.pushID"
+    private let muteDeadline = "remote.pushMutedUntil"
     private let resumeKey = "remote.resume"
     private var id: String? { defaults.string(forKey: key) }
     var hasPairing: Bool { id != nil }
@@ -88,12 +91,45 @@ struct PairingKeychain: PairingStorage {
             queue.async { [storage] in continuation.resume(with: Result { try storage.read() }) }
         }
         guard expected == id else { return nil }
-        guard let result, result.id.uuidString == expected else {
+        guard var result, result.id.uuidString == expected else {
             defaults.removeObject(forKey: key)
             resumeOnLaunch = false
             return nil
         }
+        if result.push?.id.uuidString != defaults.string(forKey: pushID) {
+            result.push = nil
+        } else if let deadline = defaults.object(forKey: muteDeadline) as? Date {
+            // Older versions kept this in Keychain. An explicit unmute also
+            // overrides any legacy deadline in that record.
+            result.push?.mutedUntil = deadline == .distantPast ? nil : deadline
+        }
         return result
+    }
+
+    // Revocation takes effect even if Keychain is locked. A failed push update
+    // must never invalidate a working browser pairing.
+    func updatePush(_ subscription: PushSubscription?, for pairing: SavedPairing,
+                    completion: @escaping @MainActor (Bool) -> Void) {
+        let expected = pairing.id.uuidString
+        guard id == expected else { completion(false); return }
+        let revision = subscription?.id.uuidString
+        // Persist the non-secret mute synchronously with the preference change,
+        // independently of queued Keychain writes and permission prompts.
+        defaults.set(subscription?.mutedUntil ?? Date.distantPast, forKey: muteDeadline)
+        if let revision, revision == defaults.string(forKey: pushID) {
+            completion(true)
+            return
+        }
+        defaults.set(revision, forKey: pushID)
+        var record = pairing
+        record.push = subscription
+        queue.async { [storage, record] in
+            let success = (try? storage.write(record)) != nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.id == expected, self.defaults.string(forKey: self.pushID) == revision else { return }
+                completion(success)
+            }
+        }
     }
 
     func replace(with value: SavedPairing?, completion: @escaping @MainActor (Bool) -> Void) {
@@ -101,6 +137,8 @@ struct PairingKeychain: PairingStorage {
         // locked or the app exits before a queued delete can finish.
         let expected = value?.id.uuidString
         defaults.set(expected, forKey: key)
+        defaults.set(value?.push?.id.uuidString, forKey: pushID)
+        defaults.removeObject(forKey: muteDeadline)
         if value == nil { resumeOnLaunch = false }
         queue.async { [storage] in
             let success = (try? storage.write(value)) != nil

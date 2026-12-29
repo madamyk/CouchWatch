@@ -13,8 +13,11 @@ import XCTest
         func status() throws -> [String: Any] {
             try XCTUnwrap(JSONSerialization.jsonObject(with: load("/status").data) as? [String: Any])
         }
-        for path in ["/", "/style.css", "/app.js", "/walking-dog.svg", "/apple-touch-icon.png", "/photo/1", "/media/sample/still.jpg"] {
-            XCTAssertFalse(try load(path).data.isEmpty)
+        let paths = ["/", "/style.css", "/walking-dog.svg", "/apple-touch-icon.png", "/photo/1", "/media/sample/still.jpg"]
+        for path in paths + DashboardAssets.scripts.map({ "/" + $0 }) {
+            let response = try load(path)
+            XCTAssertEqual(response.status, 200, path)
+            XCTAssertFalse(response.data.isEmpty, path)
         }
         XCTAssertEqual(try load("/photo/1/exit").status, 404)
         XCTAssertEqual(try status()["accent"] as? String, "#FD90BC")

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Network
+import SQLite3
 @testable import CouchWatch
 import XCTest
 @testable import CouchWatchApp
@@ -117,6 +118,7 @@ final class AccessTests: XCTestCase {
         }
         func post(_ path: String) -> Int { remote.respond(request("POST", path, headers)).status }
 
+        monitor.keepDisplayAwake = true
         monitor.minutes = 15
         try await camera.preparePreview(monitor)
         let image = try XCTUnwrap(monitor.image)
@@ -140,6 +142,7 @@ final class AccessTests: XCTestCase {
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
         await camera.send(image, detection: camera.id)
         XCTAssertEqual(monitor.sessions.map(\.id), [session])
+        XCTAssertFalse(monitor.keepingDisplayAwake)
         XCTAssertFalse(monitor.remoteWatch)
         XCTAssertTrue(monitor.canExtend)
         XCTAssertEqual(try XCTUnwrap(status()["until"] as? Double), try XCTUnwrap(initial["until"] as? Double), accuracy: 1.1)
@@ -284,6 +287,53 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(requests, 5)
     }
 
+    @MainActor func testFailedFinalWriteStopsCameraAndOffersLocalRetry() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let marker = WatchSession(start: Date(), areas: [.couch])
+        do {
+            let db = try History(path: path.path)
+            try db.begin(marker)
+            try db.record([], session: marker.id, at: Date(), ending: true)
+        }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TRIGGER reject_finish BEFORE UPDATE ON sessions
+            WHEN NEW.end IS NOT NULL AND EXISTS (SELECT 1 FROM sessions WHERE id='\(marker.id.uuidString)')
+            BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let history = try History(path: path.path)
+        let remote = Remote(access: Access(host: host, login: login))
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: history, camera: camera, remote: remote)
+        remote.issueCode()
+        let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
+        let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        try await camera.preparePreview(monitor)
+        await monitor.arm()
+        let headers = ["Cookie":cookie, "X-CSRF":try XCTUnwrap(remote.access?.csrf), "X-Watch":monitor.watchID]
+        XCTAssertEqual(remote.respond(request("POST", "/disarm", headers)).status, 507)
+        let stopped = Date()
+        XCTAssertNil(camera.receive)
+        XCTAssertTrue(monitor.hasPendingSave)
+        XCTAssertFalse(monitor.canPrepare)
+        XCTAssertNil(monitor.standby)
+        XCTAssertNotNil(monitor.saveIssue)
+        XCTAssertTrue(monitor.sessions.allSatisfy { $0.end != nil })
+        try history.updateSession(marker.id, action: .delete)
+        monitor.retrySessionSave()
+        XCTAssertNil(monitor.saveIssue)
+        XCTAssertTrue(monitor.canPrepare)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(history.sessions().first?.end), stopped)
+        XCTAssertNil(monitor.standby)
+        XCTAssertNil(camera.receive)
+    }
+
     @MainActor func testReturnToStandbySavesSessionAndStartsNewHistory() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -408,7 +458,9 @@ final class AccessTests: XCTestCase {
         defaults.set(true, forKey: "detectBarks")
         let camera = SimulatedCamera()
         let remote = Remote(access: Access(host: host, login: login))
-        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera, remote: remote, requestMicrophone: { true })
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera, remote: remote,
+                              requestMicrophone: { true })
+        monitor.keepDisplayAwake = true
         defer { monitor.stop() }
         monitor.minutes = 15
         try await camera.preparePreview(monitor)
@@ -484,6 +536,7 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(monitor.countdown, 900)
         XCTAssertFalse(monitor.canExtend)
         XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertFalse(monitor.keepingDisplayAwake)
         let savedData = try XCTUnwrap(defaults.data(forKey: "areas.seat.test.48x32"))
         let saved = try JSONDecoder().decode([WatchArea].self, from: savedData)
         XCTAssertEqual(saved.first?.name, "Sofa")
@@ -813,6 +866,6 @@ final class AccessTests: XCTestCase {
     }
     func stream(to view: LiveCapture?) {}
     func extend() { countdown += 1800 }
-    func stop(stalled: Bool) { phase = .idle; remote?.endLive() }
+    func stop(stalled: Bool) -> Bool { phase = .idle; remote?.endLive(); return true }
     func tick() { remote?.tick() }
 }

@@ -80,10 +80,36 @@ public struct Visit: Identifiable {
     public var lastSeen: Date
     public var end: Date?
     public var reason: EndReason?
-    public let photo: Data
+    // Live visits own their frames. History rows resolve them on demand on
+    // the same serial executor as the store, without retaining its file lock.
+    private let entryFrame: Data?
+    private var exitFrame: Data?
+    private weak var store: History?
+    public private(set) var hasExitPhoto: Bool
+    public var photo: Data { entryFrame ?? store?.visitPhoto(id, exit: false) ?? Data() }
     public var area: WatchArea = .couch
-    public var exitPhoto: Data? = nil
+    public var exitPhoto: Data? {
+        get { hasExitPhoto ? (exitFrame ?? store?.visitPhoto(id, exit: true)) : nil }
+        set { exitFrame = newValue; hasExitPhoto = newValue != nil }
+    }
     public internal(set) var retentionDeadline: Date?
+
+    init(id: UUID, session: UUID, start: Date, lastSeen: Date, end: Date? = nil, reason: EndReason? = nil,
+         photo: Data? = nil, area: WatchArea = .couch, exitPhoto: Data? = nil, retentionDeadline: Date? = nil,
+         store: History? = nil, storedExit: Bool = false) {
+        self.id = id
+        self.session = session
+        self.start = start
+        self.lastSeen = lastSeen
+        self.end = end
+        self.reason = reason
+        self.area = area
+        self.retentionDeadline = retentionDeadline
+        self.store = store
+        entryFrame = photo
+        exitFrame = exitPhoto
+        hasExitPhoto = storedExit || exitPhoto != nil
+    }
 
     public func visible(at now: Date) -> Bool {
         if let retentionDeadline { return now < retentionDeadline }

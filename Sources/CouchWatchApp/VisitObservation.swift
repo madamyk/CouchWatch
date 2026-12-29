@@ -129,7 +129,7 @@ extension Monitor {
 
     var phoneObservation: PhoneObservation {
         guard trackingEnabled else {
-            return PhoneObservation(title: "Camera only")
+            return PhoneObservation(title: soundEnabled ? "Visit tracking off" : "Camera only")
         }
         switch latest.assessment {
         case .visiting:
@@ -139,7 +139,8 @@ extension Monitor {
         case .rechecking:
             return PhoneObservation(title: "Checking " + (latest.observedArea ?? "again"), indicator: .checking)
         case .notDetected:
-            return PhoneObservation(title: "Dog not detected", indicator: .notDetected)
+            let name = dogName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return PhoneObservation(title: (name.isEmpty ? "Dog" : name) + " not detected", indicator: .notDetected)
         case .offCouch:
             return PhoneObservation(title: observationText(.offCouch), indicator: pendingExit == nil ? .outside : .checking)
         case .unavailable:
@@ -151,7 +152,7 @@ extension Monitor {
     }
 
     var observation: String {
-        guard trackingEnabled else { return "Camera only · Tracking off" }
+        guard trackingEnabled else { return soundEnabled ? "Visit tracking off" : "Camera only · Tracking off" }
         // Preview edits change the match immediately, without counting another sample.
         if phase == .preparing, dog != nil {
             let match = areaMatch

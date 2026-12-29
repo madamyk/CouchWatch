@@ -4,6 +4,29 @@ import CouchWatch
 @MainActor final class Monitor: ObservableObject {
     enum Phase { case idle, preparing, armed }
 
+    @Published var keepDisplayAwake: Bool {
+        didSet {
+            defaults.set(keepDisplayAwake, forKey: "keepDisplayAwake")
+            updateDisplayActivity()
+        }
+    }
+    private var localDisplayControl = false
+    private var displayActivity: NSObjectProtocol?
+    var keepingDisplayAwake: Bool { displayActivity != nil }
+
+    // Display sleep is independent of the system sleep assertion retained in standby.
+    private func updateDisplayActivity() {
+        let needed = localDisplayControl && keepDisplayAwake
+        guard needed != keepingDisplayAwake else { return }
+        if needed {
+            displayActivity = ProcessInfo.processInfo.beginActivity(
+                options: .idleDisplaySleepDisabled, reason: "Keeping the CouchWatch camera preview visible")
+        } else if let displayActivity {
+            ProcessInfo.processInfo.endActivity(displayActivity)
+            self.displayActivity = nil
+        }
+    }
+
     @Published var showingLogs = false
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var image: CGImage?
@@ -12,6 +35,10 @@ import CouchWatch
     var areaMatch: WatchArea.Location { WatchArea.location(dog, in: areas) }
     var dogScore: Float? { latest.dogScore }
     @Published private var detectionID: UUID?
+    @Published var alerts: AlertPreferences {
+        didSet { defaults.set(try? JSONEncoder().encode(alerts), forKey: "alertPreferences") }
+    }
+
     @Published var dogName: String {
         didSet { defaults.set(dogName, forKey: "dogName") }
     }
@@ -40,8 +67,6 @@ import CouchWatch
 
     @Published private(set) var detectBarks: Bool
     @Published private(set) var detectWhimpersAndHowls: Bool
-    private var clips = SoundClipBuffer()
-    private var pendingClips: [Date:TimeInterval] = [:]
     @Published private(set) var requestingSound = false
     var soundEnabled: Bool { detectBarks || detectWhimpersAndHowls }
 
@@ -50,8 +75,7 @@ import CouchWatch
     @Published var microphoneDenied = false
     private let requestMicrophone: () async -> Bool
     private let makeDogSoundSource: () -> DogSoundSource
-    private var dogSoundSource: DogSoundSource?
-    private var barkCapture = BarkCapture()
+    private var audio: SessionAudio?
 
     enum SoundSetting: String { case detectBarks, detectWhimpersAndHowls }
 
@@ -99,126 +123,68 @@ import CouchWatch
         }
         if !soundEnabled { microphoneDenied = false }
         if !microphoneDenied { soundIssue = nil }
-        if !detectBarks { barkCapture = BarkCapture() }
-        if !soundEnabled || dogSoundSource == nil { updateDogSoundSource() }
+        if soundEnabled, let audio {
+            audio.setEnabled(barks: detectBarks, whimpersAndHowls: detectWhimpersAndHowls)
+        } else {
+            updateDogSoundSource()
+        }
     }
 
     func barkPhoto(_ id: UUID, includeArchived: Bool = false) -> Data? {
         try? history?.barkPhoto(id, includeArchived: includeArchived)
     }
 
-    private func captureBark(_ start: Date, at midpoint: Date) {
-        guard trackingEnabled, detectBarks, let watch = session,
-              let episode = watch.sounds.last(where: { $0.kind == .bark }),
-              episode.time == start, episode.photo == nil, let frame = barkCapture.begin(at: midpoint) else { return }
-        let sessionID = watch.id
-        let tracking = detectionID
-        let captureID = barkCapture.id
-        let worker = Task.detached(priority: .utility) { BarkCapture.jpeg(frame) }
-        Task { [weak self] in
-            let jpeg = await worker.value
-            guard let self, self.session?.id == sessionID, self.detectionID == tracking,
-                  self.barkCapture.id == captureID else { return }
-            self.barkCapture.finish()
-            guard let jpeg, self.soundListening, self.detectBarks,
-                  let index = self.session?.sounds.lastIndex(where: { $0.time == start }),
-                  let row = self.allSessions.firstIndex(where: { $0.id == sessionID }) else { return }
-            do {
-                guard let photo = try self.history?.saveBarkPhoto(session: sessionID, episode: start,
-                                                                 captured: frame.time, jpeg: jpeg) else { return }
-                self.session?.sounds[index].photo = photo
-                self.allSessions[row].sounds[index].photo = photo
-                diagnostic(.tracking, "Barking · Saved dog photo")
-            } catch {
-                diagnostic(.tracking, "Barking · Couldn’t save dog photo")
-            }
-        }
-    }
-
     func soundClip(_ id: UUID, includeArchived: Bool = false) -> Data? {
         try? history?.soundClip(id, includeArchived: includeArchived)
     }
 
-    private func finishClips(stopping: Bool = false) {
-        guard !pendingClips.isEmpty, let watch = session, saveSoundClips,
-              let row = allSessions.firstIndex(where: { $0.id == watch.id }) else { return }
-        let through = clips.through
-        let stale = Date().addingTimeInterval(-7)
-        for (time, midpoint) in pendingClips where stopping || through >= midpoint + 4 || time < stale {
-            pendingClips[time] = nil
-            guard let index = watch.sounds.lastIndex(where: { $0.time == time }) else { continue }
-            do {
-                guard let wav = clips.clip(midpoint: midpoint),
-                      let id = try history?.saveSoundClip(session: watch.id, episode: time, wav: wav) else {
-                    diagnostic(.tracking, "Sound clip unavailable")
-                    continue
-                }
-                session?.sounds[index].clipID = id
-                allSessions[row].sounds[index].clipID = id
-            } catch {
-                diagnostic(.tracking, "Couldn’t save sound clip")
-            }
-        }
-    }
-
     private func stopDogSoundSource() {
-        finishClips(stopping: true)
-        pendingClips.removeAll()
-        clips.setEnabled(false)
-        clips = SoundClipBuffer()
-        barkCapture = BarkCapture()
-        dogSoundSource?.stop()
-        dogSoundSource = nil
+        audio?.stop()
+        audio = nil
         soundListening = false
     }
 
     private func updateDogSoundSource() {
         stopDogSoundSource()
-        guard soundEnabled, phase == .armed, let id = session?.id, history != nil else { return }
+        guard soundEnabled, phase == .armed, let session, let history else { return }
         soundIssue = nil
-        let source = makeDogSoundSource()
-        dogSoundSource = source
-        clips.setEnabled(saveSoundClips)
-        source.start(clips: clips) { [weak self, weak source] signal in
-            Task { @MainActor in
-                guard let self, let source, self.dogSoundSource === source, self.phase == .armed,
-                      self.session?.id == id else { return }
-                switch signal {
-                case .listening:
-                    self.soundListening = true
-                    diagnostic(.camera, "Dog sound detection listening · Local analysis")
-                case .failed:
-                    self.stopDogSoundSource()
-                    self.soundIssue = "Dog sound detection unavailable. Check the microphone and toggle detection to retry."
-                    diagnostic(.camera, "Dog sound detection unavailable")
-                case let .continuedBark(start, time):
-                    self.captureBark(start, at: time)
-                case let .episode(sound, score, midpoint):
-                    let enabled = sound.kind == .bark ? self.detectBarks : self.detectWhimpersAndHowls
-                    guard enabled, let watch = self.session, sound.time >= watch.start else { return }
-                    do {
-                        try self.history?.recordSound(sound, session: id)
-                        self.session?.sounds.append(sound)
-                        if let index = self.allSessions.firstIndex(where: { $0.id == id }) {
-                            self.allSessions[index].sounds.append(sound)
-                        }
-                        if self.saveSoundClips { self.pendingClips[sound.time] = midpoint }
-                        if sound.kind == .bark { self.captureBark(sound.time, at: sound.time) }
-                        diagnostic(.tracking, "\(sound.kind.title) detected · \(Int(score * 100))%")
-                    } catch {
-                        self.soundIssue = "Couldn’t save sound events. Check available storage."
-                        self.stopDogSoundSource()
-                    }
-                }
-            }
+        let recording = SessionAudio(session: session, history: history) { [weak self, id = session.id] change in
+            guard let self, self.session?.id == id else { return }
+            self.receiveAudio(change, sessionID: id)
+        }
+        audio = recording
+        recording.start(makeDogSoundSource(), barks: detectBarks, whimpersAndHowls: detectWhimpersAndHowls,
+                        saveClips: saveSoundClips)
+    }
+
+    private func receiveAudio(_ change: SessionAudio.Change, sessionID: UUID) {
+        switch change {
+        case .listening:
+            soundListening = true
+            return
+        case let .failed(message):
+            soundIssue = message
+            stopDogSoundSource()
+            return
+        case let .episode(sound):
+            session?.sounds.append(sound)
+            remote.push.notify(.sound(sound.kind), session: sessionID, preferences: alerts, dogName: dogName)
+        case let .photo(time, photo):
+            guard let index = session?.sounds.lastIndex(where: { $0.time == time }) else { return }
+            session?.sounds[index].photo = photo
+        case let .clip(time, clip):
+            guard let index = session?.sounds.lastIndex(where: { $0.time == time }) else { return }
+            session?.sounds[index].clipID = clip
+        }
+        if let session, let row = allSessions.firstIndex(where: { $0.id == sessionID }) {
+            allSessions[row] = session
         }
     }
 
     @Published var saveSoundClips: Bool {
         didSet {
             defaults.set(saveSoundClips, forKey: "saveSoundClips")
-            if !saveSoundClips { pendingClips.removeAll() }
-            clips.setEnabled(saveSoundClips)
+            audio?.saveClips = saveSoundClips
         }
     }
 
@@ -229,6 +195,7 @@ import CouchWatch
         DetectionSchedule(id: detectionID, interval: detectionInterval)
     }
     private let defaults: UserDefaults
+    private let layouts: AreaLayoutStore
     var header: String {
         let name = dogName.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = "CouchWatch"
@@ -257,7 +224,7 @@ import CouchWatch
         guard newValue != trackingEnabled else { return }
         diagnostic(.tracking, newValue ? "Tracking enabled" : "Tracking disabled")
         presence = VisitPresence()
-        barkCapture = BarkCapture()
+        audio?.resetFrames()
         detectionID = newValue ? UUID() : nil
         guard phase != .idle else { return }
         if hasAccess { camera.setTracking(schedule) }
@@ -301,6 +268,9 @@ import CouchWatch
     private var sessionTiming: Standby.Timing?
     private var nextHeartbeat = ContinuousClock.now
     @Published var error: String?
+    @Published private(set) var saveIssue: String?
+    private var pendingFinish: (watch: WatchSession, visits: [Visit], time: Date)?
+    var hasPendingSave: Bool { pendingFinish != nil }
     private var key: String?
     private let camera: CameraSource
     let remote: Remote
@@ -337,6 +307,7 @@ import CouchWatch
     private var remoteStartPairing: UUID?
     var remoteWatch: Bool { phase == .armed && remoteStartPairing != nil }
     var paused: Bool { session?.paused == true }
+    var currentSessionID: UUID? { session?.id }
     var startingApprovedWatch: Bool { standby != nil && phase == .preparing }
     var standbyEnd: Date? {
         standby?.timing.limit.map { Date().addingTimeInterval(Double($0.remaining())) }
@@ -353,13 +324,14 @@ import CouchWatch
     private var activity: NSObjectProtocol?
     private var tracker: AreaTracker?
     private var presence = VisitPresence()
+    private let loadHistory: () throws -> History
     private var history: History?
     private var generation = UUID()
     private var lastUpdate = ContinuousClock.now
     private var nextCleanup = ContinuousClock.now
     private var hasAccess = false
-    var ready: Bool { !requestingSound && watchLength(at: Date()) != nil && image != nil && (!trackingEnabled || (!drawing && WatchArea.valid(areas) && history != nil)) }
-    var canPrepare: Bool { !requestingSound && (!trackingEnabled || history != nil) }
+    var ready: Bool { canPrepare && watchLength(at: Date()) != nil && image != nil && (!trackingEnabled || (!drawing && WatchArea.valid(areas))) }
+    var canPrepare: Bool { !requestingSound && history != nil && saveIssue == nil }
     var canTrack: Bool { history != nil }
     var timeLeft: String {
         if countdown < 300 { return String(format: "%d:%02d", countdown / 60, countdown % 60) }
@@ -385,17 +357,21 @@ import CouchWatch
 
     init(defaults: UserDefaults = .standard, history: History? = nil, camera: CameraSource = Camera(),
          remote: Remote? = nil, requestMicrophone: (() async -> Bool)? = nil,
+         loadHistory: (() throws -> History)? = nil,
          makeDogSoundSource: @escaping () -> DogSoundSource = { DogSoundDetector() }) {
+        self.loadHistory = loadHistory ?? { try history ?? Self.openHistory() }
+        keepDisplayAwake = defaults.bool(forKey: "keepDisplayAwake")
         self.makeDogSoundSource = makeDogSoundSource
         saveSoundClips = defaults.object(forKey: "saveSoundClips") as? Bool ?? true
         detectBarks = defaults.bool(forKey: "detectBarks")
         detectWhimpersAndHowls = defaults.bool(forKey: "detectWhimpersAndHowls")
-        let dashboard = remote ?? Remote(pairings: PairingStore(storage: PairingKeychain(
-            service: (Bundle.main.bundleIdentifier ?? "local.dogcam.CouchWatch") + ".pairing")))
+        let dashboard = remote ?? Remote(pairings: PairingStore(defaults: defaults, storage: PairingKeychain(
+            service: (Bundle.main.bundleIdentifier ?? "local.dogcam.CouchWatch") + ".pairing")), defaults: defaults)
         self.remote = dashboard
         self.requestMicrophone = requestMicrophone ?? { await dashboard.allowMicrophone() }
         self.camera = camera
         self.defaults = defaults
+        layouts = AreaLayoutStore(defaults: defaults)
         let savedMinutes = defaults.integer(forKey: "watchMinutes")
         minutes = Self.durations.contains(savedMinutes) ? savedMinutes : 180
         // An absolute deadline can be restored while pending, never repeated the next day.
@@ -405,20 +381,36 @@ import CouchWatch
         }
         currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
         saveExitPhotos = defaults.object(forKey: "saveExitPhotos") as? Bool ?? true
+        alerts = defaults.data(forKey: "alertPreferences").flatMap {
+            try? JSONDecoder().decode(AlertPreferences.self, from: $0)
+        } ?? AlertPreferences()
         dogName = defaults.string(forKey: "dogName") ?? ""
         detectionID = (defaults.object(forKey: "trackCouchVisits") as? Bool ?? true) ? UUID() : nil
+        if let layout = layouts.lastLayout() {
+            applyLayout(layout)
+            selectedArea = areas[0].id
+        }
         self.remote.monitor = self
-        do {
-            self.history = try history ?? Self.openHistory()
-            try refresh()
-        } catch { self.error = error.localizedDescription }
+        retryHistory()
         ticker = Timer(timeInterval:1,repeats:true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
         RunLoop.main.add(ticker!,forMode:.common)
     }
 
-    deinit { ticker?.invalidate(); dogSoundSource?.stop() }
+    deinit { ticker?.invalidate() }
+
+    func retryHistory() {
+        guard history == nil, phase == .idle else { return }
+        do {
+            history = try loadHistory()
+            try refresh()
+            error = nil
+        } catch {
+            history = nil
+            self.error = "Monitoring unavailable. " + error.localizedDescription
+        }
+    }
 
     // A local preview authorizes one future watch for the currently paired browser.
     func enableStandby() async {
@@ -452,11 +444,17 @@ import CouchWatch
         }
     }
 
+    private func applyLayout(_ layout: AreaLayoutStore.Layout) {
+        areas = layout.areas
+        guard let id = layout.replacementForDefaultAlert, alerts.areaIDs.contains(WatchArea.couch.id) else { return }
+        var updated = alerts
+        updated.areaIDs.remove(WatchArea.couch.id)
+        updated.areaIDs.insert(id)
+        alerts = updated
+    }
+
     private func savePreparedAreas() {
-        guard let key, WatchArea.valid(areas) else { return }
-        if let data = try? JSONEncoder().encode(areas) {
-            defaults.set(data, forKey: "areas." + key)
-        }
+        if let key { layouts.save(areas, for: key) }
     }
 
     func resumeOnMac() {
@@ -557,15 +555,8 @@ import CouchWatch
                     return
                 }
                 areas = grant.areas
-            } else if let data = defaults.data(forKey: "areas." + name),
-               let saved = try? JSONDecoder().decode([WatchArea].self, from: data), WatchArea.valid(saved) {
-                areas = saved
             } else {
-                var couch = WatchArea.couch
-                couch.color = accentRGB
-                if let data = defaults.data(forKey: name),
-                   let saved = try? JSONDecoder().decode(Seat.self, from: data), saved.valid { couch.seat = saved }
-                areas = [couch]
+                applyLayout(layouts.layout(for: name, accent: accentRGB))
             }
             selectedArea = areas[0].id
             drawing = false
@@ -580,9 +571,9 @@ import CouchWatch
             }
             return
         }
-        if phase == .armed, trackingEnabled, soundListening, detectBarks,
+        if phase == .armed, trackingEnabled,
            frame.detectionID == nil || frame.detectionID == detectionID {
-            barkCapture.remember(frame)
+            audio?.remember(frame)
         }
         guard let detectionID, frame.detectionID == detectionID, let result = frame.detection else { return }
         if phase == .armed { energy.recordCheck(failed: result.failed) }
@@ -621,6 +612,9 @@ import CouchWatch
             try history?.record(changes, session: session.id, at: frame.time,
                                 outside: previous != tracker?.current?.id ? session.outside : nil)
             if previous != tracker?.current?.id {
+                if let entered = tracker?.current {
+                    remote.push.notify(.entry(entered.area), session: session.id, preferences: alerts, dogName: dogName)
+                }
                 if let closed = changes.first(where: { $0.end != nil }) {
                     if closed.reason == .lost {
                         diagnostic(.tracking, "Visit ended at last sighting · No confirmed exit")
@@ -641,7 +635,7 @@ import CouchWatch
     }
 
     private func startWatch(limit: WatchTimer? = nil) {
-        guard phase == .preparing, ready,
+        guard phase == .preparing, ready, let history,
               timer?.remaining() ?? 0 > 0, lastUpdate.duration(to:.now) < .seconds(3) else { return }
         if !WatchArea.valid(areas) { areas = [.couch] }
         trimAreaNames()
@@ -655,15 +649,18 @@ import CouchWatch
             if resuming {
                 guard limit != nil else { return }
                 watch.resume(at: now)
-                try history?.record([], session: watch.id, at: now, pauses: watch.pauses)
+                try history.record([], session: watch.id, at: now, pauses: watch.pauses)
             } else {
-                try history?.begin(watch)
+                try history.begin(watch)
             }
         } catch { self.error = error.localizedDescription; return }
         if limit == nil { savePreparedAreas() }
         if !resuming {
             sessionTiming = standby?.timing ?? (stopAt == nil ? .duration(minutes: minutes) : .deadline(watchTimer))
         }
+        // A phone can resume a Mac session without changing its original owner.
+        // resumeOnMac clears the grant pairing for locally owned sessions.
+        localDisplayControl = remoteStartPairing == nil && standby?.pairing == nil
         standby = nil
         if resuming { diagnostic(.camera, "Watch resumed") }
         else if remoteStartPairing != nil { diagnostic(.camera, "Watch started from paired iPhone") }
@@ -679,6 +676,7 @@ import CouchWatch
         watchID = UUID().uuidString
         diagnostic(.camera, "Watch started · " + elapsed(Double(watchTimer.remaining())))
         phase = .armed
+        updateDisplayActivity()
         energy = WatchEnergy()
         sampleEnergy()
         updateDogSoundSource()
@@ -729,6 +727,8 @@ import CouchWatch
     }
 
     private func releaseCamera() {
+        localDisplayControl = false
+        updateDisplayActivity()
         stopDogSoundSource()
         requestingSound = false
         microphoneDenied = false
@@ -765,8 +765,9 @@ import CouchWatch
         return standby?.token == next.token
     }
 
-    func stop(stalled: Bool = false) {
+    @discardableResult func stop(stalled: Bool = false) -> Bool {
         finish(stalled: stalled, next: nil)
+        return !hasPendingSave
     }
 
     private func finish(stalled: Bool, next: Standby?) {
@@ -795,17 +796,37 @@ import CouchWatch
                 currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
             }
         }
+        if var session {
+            let now = Date()
+            session.resume(at: now)
+            let end = stalled ? tracker?.current?.lastSeen ?? now : now
+            let changes = tracker?.finish(stalled ? .interrupted : .stopped, at: end) ?? []
+            pendingFinish = (session, changes, now)
+            retrySessionSave()
+        }
+        if saveIssue == nil, let next, !next.expired { enterStandby(next) }
+    }
+
+    // Keep the original stop time and final visit edits for retry. Retrying
+    // never restarts capture or grants a new remote start.
+    func retrySessionSave() {
+        guard phase == .idle, let history else { return }
         do {
-            if var session {
-                let now = Date()
-                session.resume(at: now)
-                let end = stalled ? tracker?.current?.lastSeen ?? now : now
-                let changes = tracker?.finish(stalled ? .interrupted : .stopped, at: end) ?? []
-                try history?.record(changes, session: session.id, at: now, ending: true, outside: session.outside, pauses: session.pauses)
+            if let pending = pendingFinish {
+                try history.record(pending.visits, session: pending.watch.id, at: pending.time, ending: true,
+                                   outside: pending.watch.outside, pauses: pending.watch.pauses)
+                pendingFinish = nil
             }
             try refresh()
-            if let next, !next.expired { enterStandby(next) }
-        } catch { self.error = error.localizedDescription }
+            saveIssue = nil
+        } catch {
+            if let session {
+                allSessions.removeAll { $0.id == session.id }
+                visits.removeAll { $0.session == session.id }
+            }
+            saveIssue = (hasPendingSave ? "Camera off. Session not saved. Retry before quitting. " :
+                            "Camera off. Couldn’t reload Activity. ") + error.localizedDescription
+        }
     }
 
     func remove(_ visit: Visit) {
@@ -813,7 +834,12 @@ import CouchWatch
         catch { self.error = error.localizedDescription }
     }
     func updateSession(_ id: UUID, action: History.SessionAction) throws {
-        try history?.updateSession(id, action: action)
+        do { try history?.updateSession(id, action: action) }
+        catch {
+            // An expired session may have been purged during the attempted restore.
+            try? refresh()
+            throw error
+        }
         try refresh()
     }
 
@@ -823,8 +849,13 @@ import CouchWatch
         if phase == .armed, let session, let index = catalog.firstIndex(where: { $0.id == session.id }) {
             catalog[index] = session
         }
-        visits = retained
-        allSessions = catalog
+        if let pending = pendingFinish {
+            visits = retained.filter { $0.session != pending.watch.id }
+            allSessions = catalog.filter { $0.id != pending.watch.id }
+        } else {
+            visits = retained
+            allSessions = catalog
+        }
         nextCleanup = .now + .seconds(60)
     }
 
@@ -837,11 +868,12 @@ import CouchWatch
     }
 
     func tick() {
+        defer { remote.tick() }
+        guard history != nil else { return }
         if phase == .armed {
             sampleEnergy()
-            finishClips()
+            audio?.finishClips()
         }
-        defer { remote.tick() }
         let now = Date()
         // Duration-based standby has no running timer, but still requires the same pairing.
         if let grant = standby, grant.expired || (grant.pairing != nil && grant.pairing != remote.access?.pairing?.id) {

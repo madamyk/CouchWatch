@@ -12,6 +12,100 @@ final class SessionManagementTests: XCTestCase {
               reason: .exit, photo: Data([1]), exitPhoto: Data([2]))
     }
 
+    func testSecondOpenCannotInterruptLiveSession() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let watch = WatchSession(start: start, areas: [.couch])
+        do {
+            let first = try History(path: file.path, now: start)
+            try first.begin(watch)
+            XCTAssertThrowsError(try History(path: file.path, now: t(1))) {
+                XCTAssertTrue($0.localizedDescription.contains("in use"))
+            }
+            try first.recordSound(.init(kind: .bark, time: t(5)), session: watch.id)
+            try first.record([], session: watch.id, at: t(10), ending: true)
+            XCTAssertThrowsError(try first.record([visit(watch.id)], session: watch.id, at: t(20)))
+            XCTAssertThrowsError(try first.recordSound(.init(kind: .howl, time: t(20)), session: watch.id))
+        }
+        let reopened = try History(path: file.path, now: t(30))
+        XCTAssertTrue(try reopened.visits(now: t(30)).isEmpty)
+        let saved = try XCTUnwrap(reopened.sessions().first)
+        XCTAssertEqual(saved.end, t(10))
+        XCTAssertEqual(saved.sounds.map(\.kind), [.bark])
+    }
+
+    @MainActor func testUnavailableHistoryBlocksCameraEvenWithoutTrackingAndCanRetry() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "trackCouchVisits")
+        defaults.set(true, forKey: "detectBarks")
+        let camera = SimulatedCamera(), source = SimulatedSounds()
+        var available = false, prompts = 0
+        let monitor = Monitor(defaults: defaults, camera: camera, requestMicrophone: { prompts += 1; return true },
+            loadHistory: {
+                guard available else { throw CocoaError(.fileReadNoPermission) }
+                return try History(path: ":memory:")
+            }, makeDogSoundSource: { source })
+        defer { monitor.stop() }
+        XCTAssertFalse(monitor.canPrepare)
+        monitor.prepare()
+        await monitor.arm()
+        monitor.tick()
+        XCTAssertEqual(monitor.phase, .idle)
+        XCTAssertTrue(monitor.sessions.isEmpty)
+        XCTAssertEqual(camera.accessRequests, 0)
+        XCTAssertEqual(prompts, 0)
+        XCTAssertNotNil(monitor.error)
+        available = true
+        monitor.retryHistory()
+        XCTAssertNil(monitor.error)
+        try await camera.preparePreview(monitor)
+        await monitor.arm()
+        XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertEqual(source.starts, 1)
+    }
+
+    func testArchiveCannotReviveExpiredPhotoOrRestoreExpiredSoundsBetweenCleanups() throws {
+        let db = try History(path: ":memory:", now: start)
+        let watch = WatchSession(start: start, areas: [.couch])
+        try db.begin(watch)
+        try db.recordSound(.init(kind: .bark, time: t(12)), session: watch.id)
+        try db.record([visit(watch.id)], session: watch.id, at: t(50), ending: true)
+        let row = try XCTUnwrap(db.visits(now: t(60)).first)
+        XCTAssertTrue(row.hasExitPhoto)
+        XCTAssertEqual(row.photo, Data([1]))
+        XCTAssertEqual(row.exitPhoto, Data([2]))
+        let archive = 86400.0 + 20
+        try db.updateSession(watch.id, action: .archive, now: t(archive))
+        XCTAssertTrue(row.photo.isEmpty)
+        XCTAssertNil(row.exitPhoto)
+        XCTAssertEqual(try db.sessions().first?.sounds.count, 1)
+        XCTAssertThrowsError(try db.updateSession(watch.id, action: .restore, now: t(archive + 7 * 86400)))
+        XCTAssertTrue(try db.sessions().isEmpty)
+    }
+
+    func testHistoryMetadataDoesNotRetainJPEGsOrKeepFileLocked() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let row: Visit
+        do {
+            let db = try History(path: file.path, now: start)
+            try db.save(visit(UUID()))
+            row = try XCTUnwrap(db.visits(now: t(30)).first)
+            XCTAssertTrue(row.hasExitPhoto)
+        }
+        XCTAssertTrue(row.photo.isEmpty)
+        XCTAssertNil(row.exitPhoto)
+        let db = try History(path: file.path, now: t(31))
+        let fresh = try XCTUnwrap(db.visits(now: t(32)).first)
+        XCTAssertEqual(fresh.photo, Data([1]))
+        XCTAssertEqual(fresh.exitPhoto, Data([2]))
+        try db.delete(fresh.id)
+        XCTAssertTrue(fresh.photo.isEmpty)
+        XCTAssertNil(fresh.exitPhoto)
+    }
+
     func testOutsideReadingsNeverDoubleCountConfirmedVisits() {
         var watch = WatchSession(start: start, end: t(50), areas: [.couch])
         for second in stride(from: 4, through: 22, by: 2) {
@@ -155,17 +249,19 @@ final class SessionManagementTests: XCTestCase {
             XCTAssertNil(try history.saveBarkPhoto(session: watch.id, episode: t(4), captured: t(4), jpeg: jpeg))
             try history.record([], session: watch.id, at: t(10), ending: true)
         }
-        let db = try History(path: path.path, now: t(20))
-        XCTAssertEqual(try db.sessions().first?.sounds.first?.photo, photo)
-        XCTAssertEqual(try db.barkPhoto(photo.id, now: t(30)), jpeg)
-        XCTAssertNil(try db.barkPhoto(photo.id, now: t(86410)))
-        try db.updateSession(watch.id, action: .archive, now: t(31))
-        XCTAssertNil(try db.barkPhoto(photo.id, now: t(32)))
-        XCTAssertEqual(try db.barkPhoto(photo.id, includeArchived: true, now: t(86410)), jpeg)
-        try db.updateSession(watch.id, action: .restore, now: t(86420))
-        XCTAssertEqual(try db.barkPhoto(photo.id, now: t(86425)), jpeg)
-        try db.updateSession(watch.id, action: .delete, now: t(86430))
-        XCTAssertNil(try db.barkPhoto(photo.id, includeArchived: true, now: t(86431)))
+        do {
+            let db = try History(path: path.path, now: t(20))
+            XCTAssertEqual(try db.sessions().first?.sounds.first?.photo, photo)
+            XCTAssertEqual(try db.barkPhoto(photo.id, now: t(30)), jpeg)
+            XCTAssertNil(try db.barkPhoto(photo.id, now: t(86410)))
+            try db.updateSession(watch.id, action: .archive, now: t(31))
+            XCTAssertNil(try db.barkPhoto(photo.id, now: t(32)))
+            XCTAssertEqual(try db.barkPhoto(photo.id, includeArchived: true, now: t(86410)), jpeg)
+            try db.updateSession(watch.id, action: .restore, now: t(86420))
+            XCTAssertEqual(try db.barkPhoto(photo.id, now: t(86425)), jpeg)
+            try db.updateSession(watch.id, action: .delete, now: t(86430))
+            XCTAssertNil(try db.barkPhoto(photo.id, includeArchived: true, now: t(86431)))
+        }
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(path.path, &handle), SQLITE_OK)
         defer { sqlite3_close(handle) }

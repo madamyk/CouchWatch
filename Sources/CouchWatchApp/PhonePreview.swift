@@ -58,7 +58,7 @@ private struct PhoneWebView: NSViewRepresentable {
         return URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
     }()
-    private var homeIcon = HomeScreenIcon()
+    private var assets: DashboardAssets?
     private let rgb: Int
     private let accent: String
     private let start = Date().timeIntervalSince1970 - 3600
@@ -110,7 +110,7 @@ private struct PhoneWebView: NSViewRepresentable {
                     "move":index == 0, "reason":index == 0 ? "exit" : "lost",
                     "duration":seconds, "offset":offset / active, "width":seconds / active]
         }
-        let observation = tracking ? "Francis is on the couch" : "Camera only"
+        let observation = tracking ? "Francis is on the couch" : (barks || whimpers ? "Visit tracking off" : "Camera only")
         var data: [String:Any] = ["csrf":"preview", "title":"Francis CouchWatch", "accent":accent,
                       "watch":running ? "latest" : "", "now":now, "until":start + Double(length),
                       "last":running ? now : 0, "lastDetection":running && tracking ? now - 2 : 0,
@@ -137,20 +137,10 @@ private struct PhoneWebView: NSViewRepresentable {
     }
 
     func response(for request: URLRequest) throws -> Response {
-        func asset(_ path: String, _ type: String) throws -> Response {
-            try Response(200, Data(contentsOf: resources.appendingPathComponent(path)), type)
-        }
-        switch request.url?.path {
-        case "/":
-            var page = try asset("Web/index.html", "text/html")
-            page.data = HomeScreenIcon.page(page.data, rgb: rgb)
-            return page
-        case "/walking-dog.svg": return try asset("Web/walking-dog.svg", "image/svg+xml")
-        case "/style.css": return try asset("Web/style.css", "text/css")
-        case HomeScreenIcon.path:
-            if let png = homeIcon.png(resources: resources, rgb: rgb) { return Response(200, png, "image/png") }
-            return try asset("Web/apple-touch-icon.png", "image/png")
-        case "/app.js": return try asset("Web/app.js", "text/javascript")
+        if assets == nil { assets = try DashboardAssets(resources: resources) }
+        guard let path = request.url?.path else { return Response(404) }
+        if let file = assets?.response(for: path, accent: rgb) { return file }
+        switch path {
         case "/status": return status()
         case "/sound-detection":
             guard running, let value = request.value(forHTTPHeaderField: "X-Enabled"),
@@ -198,7 +188,8 @@ private struct PhoneWebView: NSViewRepresentable {
         case "/end": live = false
         case "/renew": break
         case "/photo/0", "/photo/1", "/media/sample/still.jpg":
-            var photo = try asset("RestingDog.svg", "image/svg+xml")
+            let bytes = try Data(contentsOf: resources.appendingPathComponent("RestingDog.svg"))
+            var photo = Response(200, bytes, "image/svg+xml")
             photo.fields["X-Captured"] = String(Date().timeIntervalSince1970)
             return photo
         default: return Response(404)

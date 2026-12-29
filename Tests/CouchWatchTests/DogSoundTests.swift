@@ -6,6 +6,10 @@ import AVFoundation
 @testable import CouchWatchApp
 
 final class SimulatedSounds: DogSoundSource {
+    var gate = DogSoundGate()
+    func setEnabled(barks: Bool, whimpersAndHowls: Bool) {
+        gate.setEnabled(barks: barks, whimpersAndHowls: whimpersAndHowls)
+    }
     var send: ((DogSoundSignal) -> Void)?
     var clips: SoundClipBuffer?
     var starts = 0
@@ -255,6 +259,38 @@ final class DogSoundTests: XCTestCase {
         XCTAssertFalse(defaults.bool(forKey: "detectBarks"))
     }
 
+    @MainActor func testEnablingBarkingMidBurstRecordsOnceWithoutSplittingHowl() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "detectWhimpersAndHowls")
+        let camera = SimulatedCamera(), source = SimulatedSounds()
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera,
+            requestMicrophone: { true }, makeDogSoundSource: { source })
+        defer { monitor.stop() }
+        try await camera.preparePreview(monitor)
+        await monitor.arm()
+        let start = Date()
+        XCTAssertNil(source.gate.event(label: "dog_bark", score: 0.9, at: start))
+        XCTAssertNotNil(source.gate.event(label: "dog_howl", score: 0.9, at: start))
+        await monitor.setSoundDetection(.detectBarks, enabled: true)
+        XCTAssertEqual(source.starts, 1)
+        XCTAssertNil(source.gate.event(label: "dog_howl", score: 0.9, at: start.addingTimeInterval(1)))
+        for i in 1...30 {
+            let time = start.addingTimeInterval(Double(i))
+            if let sound = source.gate.event(label: "dog_bark", score: 0.9, at: time) {
+                source.send?(.episode(sound, 0.9))
+            }
+        }
+        for _ in 0..<20 where monitor.sessions.first?.sounds.isEmpty == true { await Task.yield() }
+        XCTAssertEqual(monitor.sessions.first?.sounds.map(\.time), [start.addingTimeInterval(1)])
+        await monitor.setSoundDetection(.detectBarks, enabled: false)
+        XCTAssertNil(source.gate.event(label: "dog_bark", score: 0.9, at: start.addingTimeInterval(31)))
+        XCTAssertNil(source.gate.continuingBark)
+        await monitor.setSoundDetection(.detectBarks, enabled: true)
+        XCTAssertNotNil(source.gate.event(label: "dog_bark", score: 0.9, at: start.addingTimeInterval(32)))
+    }
+
     func testClassifierLabelsAndBurstGrouping() throws {
         let request = try DogSoundDetector.classifier()
         XCTAssertTrue(request.knownClassifications.contains("dog_bark"))
@@ -421,10 +457,14 @@ final class DogSoundTests: XCTestCase {
         source.send?(.episode(.init(kind: .howl, time: Date()), 0.93))
         for _ in 0..<20 where monitor.sessions.first?.sounds.count != 3 { await Task.yield() }
         XCTAssertEqual(monitor.sessions.first?.sounds.map(\.kind), [.bark, .whimper, .howl])
+        let previousListener = try XCTUnwrap(source.send)
         await monitor.setSoundDetection(.detectWhimpersAndHowls, enabled: false)
         XCTAssertFalse(monitor.soundListening)
         XCTAssertEqual(source.stops, 1)
-        source.send?(.episode(.init(kind: .howl, time: Date()), 1))
+        await monitor.setSoundDetection(.detectWhimpersAndHowls, enabled: true)
+        XCTAssertEqual(source.starts, 2)
+        // A callback queued before restart belongs to the old sample clock.
+        previousListener(.episode(.init(kind: .howl, time: Date()), 1))
         await Task.yield()
         monitor.stop()
         let saved = try XCTUnwrap(history.sessions().first)

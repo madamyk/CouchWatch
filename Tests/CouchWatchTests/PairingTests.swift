@@ -2,6 +2,7 @@ import AppKit
 import Network
 import Foundation
 import XCTest
+import CryptoKit
 import CouchWatch
 @testable import CouchWatchApp
 
@@ -82,8 +83,8 @@ final class TestStorage: PairingStorage, @unchecked Sendable {
         XCTAssertTrue(page.contains("Start monitoring"))
         XCTAssertFalse(page.contains("Start camera preview"))
         XCTAssertFalse(page.contains("id=\"zones\""))
-        for file in ["/app.js", "/style.css"] {
-            let url = file + "?v=" + current
+        for file in DashboardAssets.scripts + ["style.css"] {
+            let url = "/" + file + "?v=" + current
             XCTAssertTrue(page.contains(url))
             let resource = remote.respond(try request("GET " + url))
             XCTAssertEqual(resource.status, 200)
@@ -128,6 +129,83 @@ final class TestStorage: PairingStorage, @unchecked Sendable {
         XCTAssertEqual(remote.respond(try request("GET " + first)).data, blue.data)
         XCTAssertEqual(remote.respond(try request("GET " + updated, ["Tailscale-User-Login":"other"])).status, 403)
         XCTAssertEqual(remote.respond(try request("GET /apple-touch-icon.png", ["Tailscale-User-Login":"other"])).status, 403)
+    }
+
+    func testAlertsRestoreWithPairingAndStopOnOptOutOrReplacement() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairingStore(defaults: defaults, storage: TestStorage())
+        let watch = SimulatedWatch()
+        let first = try await start(store, watch: watch)
+        let cookie = try await pair(first)
+        let key = first.push.publicKey
+        func change(_ remote: Remote, _ action: String) throws {
+            let fields = ["Cookie":cookie, "X-CSRF":try XCTUnwrap(remote.access?.csrf),
+                          "X-Push-Key":remote.push.publicKey, "X-Push-Endpoint":"https://web.push.apple.com/sample",
+                          "X-Push-Receiver":P256.KeyAgreement.PrivateKey().publicKey.x963Representation.base64EncodedString(),
+                          "X-Push-Auth":Data(repeating:1, count:16).base64EncodedString()]
+            XCTAssertEqual(remote.respond(try request("POST /push/" + action, fields)).status, 204)
+        }
+        try change(first, "enable")
+        let subscription = try XCTUnwrap(first.push.subscription)
+        first.stopAccess()
+        XCTAssertNil(first.push.subscription)
+        let second = try await start(store, watch: watch)
+        XCTAssertEqual(second.push.publicKey, key)
+        XCTAssertEqual(second.push.subscription, subscription)
+        try change(second, "disable")
+        let saved = try await store.load()
+        XCTAssertNotNil(saved)
+        XCTAssertNil(saved?.push)
+        try change(second, "enable")
+        second.issueCode()
+        _ = try await pair(second)
+        XCTAssertNil(second.push.subscription)
+        let replacement = try await store.load()
+        XCTAssertNil(replacement?.push)
+        second.disable()
+    }
+
+    func testLiveAudioRequiresSeparateOptIn() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func launch() -> Remote { Remote(defaults: defaults, checkAudioAuthorization: { true }) }
+        let remote = launch()
+        XCTAssertTrue(remote.microphoneAuthorized)
+        XCTAssertFalse(remote.liveSoundEnabled)
+        remote.liveSoundEnabled = true
+        XCTAssertTrue(launch().liveSoundEnabled)
+        remote.liveSoundEnabled = false
+        XCTAssertFalse(launch().liveSoundEnabled)
+    }
+
+    func testTimedMuteAndUnmuteOverrideStaleKeychainAfterRelaunch() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = TestStorage()
+        func launch() -> PairingStore { PairingStore(defaults: defaults, storage: storage) }
+        var target = PushSubscription(id: UUID(), endpoint: "https://web.push.apple.com/test",
+            receiver: Data(), auth: Data(), signingKey: Data())
+        let pairing = SavedPairing(id: UUID(), host: host, login: login, verifier: Data(), push: target)
+        let first = launch()
+        await withCheckedContinuation { done in
+            first.replace(with: pairing) { ok in XCTAssertTrue(ok); done.resume() }
+        }
+        target.mutedUntil = Date().addingTimeInterval(3600)
+        first.updatePush(target, for: pairing) { XCTAssertTrue($0) }
+        XCTAssertNil(try storage.read()?.push?.mutedUntil)
+        let muted = try await launch().load()
+        XCTAssertEqual(muted?.push?.mutedUntil, target.mutedUntil)
+        // Simulate an older Keychain record that still has its own mute.
+        var stale = pairing
+        stale.push = target
+        try storage.write(stale)
+        first.updatePush(pairing.push, for: pairing) { XCTAssertTrue($0) }
+        let restored = try await launch().load()
+        XCTAssertEqual(restored?.push, pairing.push)
     }
 
     func testBookmarkSurvivesRelaunchAndRotatesOnReplacement() async throws {

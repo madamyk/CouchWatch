@@ -1,7 +1,7 @@
 // Run the bundled dashboard with a simulated Mac. Node 20+, no dependencies.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
 
 const asset = file => readFileSync(new URL('../Resources/Web/' + file, import.meta.url), 'utf8');
@@ -20,7 +20,7 @@ const document = {
   documentElement: element(), hidden: false, getElementById: $, createElement: element, createElementNS: element,
   addEventListener(name, callback) { events[name] = callback; }
 };
-let paired = false, offline = false;
+let paired = false, offline = false, rejectSave = false;
 const state = {
   dashboardVersion:'active', interval: 5, canTrack: true, icon: '/apple-touch-icon.png?v=FD90BC', accent: '#FD90BC', title:'CouchWatch', sessions:[], watch: 'first', csrf: 'test-token', live: '', visits: [], fresh: true,
   now: 10000, until: 13600, last: 9999, observation: 'On couch', canExtend: true
@@ -43,12 +43,49 @@ async function fetch(path, options) {
     assert.equal(options.headers['X-Dashboard-Version'], 'active');
     return Response.json(state);
   }
+  if (path.startsWith('/push/')) {
+    assert.equal(options.headers['X-Push-Key'],state.pushKey);
+    if (path === '/push/check') {
+      if (failCheck) return new Response(null,{status:503});
+      if (!state.pushEnabled || options.headers['X-Push-Endpoint'] !== 'https://web.push.apple.com/sample' ||
+          options.headers['X-Push-Receiver'] !== 'receiver' || options.headers['X-Push-Auth'] !== 'auth') {
+        return new Response(null,{status:409});
+      }
+    } else if (path === '/push/enable') {
+      assert.equal(options.headers['X-Push-Replace'], state.pushID);
+      state.pushID = 'subscription-' + subscriptions;
+      assert.equal(options.headers['X-Push-Endpoint'],'https://web.push.apple.com/sample');
+      assert.equal(options.headers['X-Push-Receiver'],'receiver');
+      assert.equal(options.headers['X-Push-Auth'],'auth');
+      state.pushEnabled = true;
+    } else if (path === '/push/mute') {
+      const mode = options.headers['X-Push-Mute'];
+      assert.ok(['15','60','session','off'].includes(mode));
+      if (mode === 'session') assert.equal(options.headers['X-Push-Session'],state.pushSession);
+      state.pushMuted = mode !== 'off';
+      state.pushMutedUntil = Number(mode) ? state.now + Number(mode)*60 : undefined;
+      delete state.pushResult;
+    } else if (path === '/push/disable') {
+      delete state.pushID;
+      state.pushEnabled = false;
+      state.pushKey = Buffer.alloc(65,2).toString('base64url');
+      delete state.pushResult;
+    } else {
+      assert.equal(path,'/push/test');
+      state.pushResult = 'Test scheduled. Lock your iPhone now.';
+    }
+    return new Response(null,{status:204});
+  }
   if (path === '/pause') {
     Object.assign(state,{watch:'',remoteWatch:false,standby:'resume',standbyUntil:state.until,paused:true,soundListening:false,live:''});
     return new Response(null,{status:204});
   }
   if (['/return-to-standby','/standby/new','/standby/end','/disarm'].includes(path)) {
     if (state.paused) assert.equal(options.headers['X-Standby'], state.standby);
+    if (rejectSave) {
+      Object.assign(state,{watch:'',standby:null,paused:false});
+      return new Response(null,{status:507});
+    }
     const ready = path === '/return-to-standby' || path === '/standby/new';
     Object.assign(state,{watch:'',standby:ready ? 'fresh' : null,paused:false,sessionSeconds:ready ? 900 : null});
     return new Response(null,{status:204});
@@ -91,12 +128,35 @@ const location = {hash:'', reload() { reloads++; }}, history = {replaceState(_, 
   assert.equal(path, '/');
   location.hash = '';
 }};
-runInNewContext(asset('app.js'), {
+let subscriptions = 0, unsubscriptions = 0, activeSubscription = null, failCheck = false;
+const browser = createContext({
+  localStorage:sessionStorage,
   location, history, sessionStorage,
-  document, window:document, fetch, URL, AbortSignal,
+  document, window:document, fetch, URL, AbortSignal, atob,
+  navigator:{standalone:true, serviceWorker:{
+    register: async path => assert.equal(path, '/push.js'),
+    ready: Promise.resolve({pushManager:{
+      getSubscription:async () => activeSubscription,
+      subscribe:async options => {
+        assert.equal(options.userVisibleOnly,true);
+        assert.equal(options.applicationServerKey.length,65);
+        subscriptions++;
+        document.Notification.permission = 'granted';
+        return activeSubscription = {options, toJSON: () => ({endpoint:'https://web.push.apple.com/sample',keys:{auth:'auth',p256dh:'receiver'}}),
+          unsubscribe: async () => { activeSubscription = null; unsubscriptions++; }};
+      }
+    }})
+  }},
   setInterval(fn, ms) { intervals.set(ms, fn); return ms; },
   clearInterval(ms) { intervals.delete(ms); }, confirm: () => false
 });
+// Load classic deferred scripts in the same order as the Home Screen app.
+const scripts = [...asset('index.html').matchAll(/<script defer src="\/([\w.-]+)"><\/script>/g)];
+assert.equal(scripts.at(-1)?.[1], 'app.js');
+for (const [, file] of scripts) {
+  document.currentScript.src = 'https://mac.home.ts.net/' + file + '?v=active';
+  runInContext(asset(file), browser, {filename:file});
+}
 await setImmediate();
 assert.equal($('pair').hidden, false);
 assert.equal($('connection').className, '');
@@ -143,6 +203,19 @@ for (const [name, description] of [['likelyPresent','Likely still here'],['notDe
   assert.equal($('iconHint').hidden, true);
 }
 assert.equal($('connection').className, 'connected');
+state.visitIndicator = 'notDetected';
+state.dogName = ' Zara ';
+state.observation = 'Zara not detected';
+await events.pageshow();
+assert.equal($('observation').textContent, 'Zara not detected');
+assert.equal($('visitIndicator')['aria-label'], 'Zara not detected');
+$('visitIndicator').onclick();
+assert.match($('iconHint').textContent, /find Zara\./);
+state.dogName = '';
+state.observation = 'Dog not detected';
+await events.pageshow();
+assert.equal($('iconHint').hidden, true);
+assert.equal($('visitIndicator')['aria-label'], 'Dog not detected');
 state.fresh = false;
 await events.pageshow();
 assert.equal($('visitIndicator').hidden, true);
@@ -252,14 +325,34 @@ await events.pageshow();
 assert.equal($('connection').textContent, 'Offline');
 assert.equal($('connection').className, '');
 assert.equal($('pair').hidden, true);
+assert.equal($('linkState').hidden, false);
+assert.match($('linkTitle').textContent, /Reconnecting/);
+assert.equal($('retryLink').hidden, true);
+await intervals.get(2000)();
+await intervals.get(2000)();
+assert.equal($('linkState').className, 'disconnected');
+assert.equal($('retryLink').hidden, false);
+assert.match($('lastContact').textContent, /Last connected/);
+await $('retryLink').onclick();
+assert.equal($('retryLink').hidden, true);
 offline = false;
 intervals.get(2000)();
 await setImmediate();
 assert.equal($('dashboard').hidden, false);
 assert.equal($('connection').className, 'connected');
+assert.equal($('linkState').hidden, true);
 assert.equal(calls.filter(p => p === '/pair').length, 1);
 assert.equal(calls.filter(p => p === '/live').length, 1);
 console.log('Dashboard pairing, live controls, cleanup and reconnect passed.');
+
+state.sessions = null;
+await events.pageshow();
+assert.equal($('connection').textContent, 'Dashboard error');
+assert.doesNotMatch($('notice').textContent, /unreachable/);
+state.sessions = [];
+await events.pageshow();
+assert.equal($('connection').textContent, 'Connected');
+assert.equal($('notice').hidden,true);
 
 assert.equal($('timeline').hidden, true);
 state.visits = [{ id:'example', session:'test', area:'Bed', exitPhoto:true, color:'#FFEAC1', start:9910, end:9940, duration:30, reason:'exit', offset:0.25, width:0.5 }];
@@ -267,6 +360,20 @@ state.sessions = [{id:'test', start:9895, end:9955, areas:[{name:'Bed', seconds:
 await events.pageshow();
 assert.equal($('timeline').hidden, false);
 const bar = $('bars').children[0];
+const entryButton = $('visits').children[0].children[1], total = $('totals').children[0];
+state.sessions[0].end += 2;
+state.visits[0].duration += 2;
+state.visits[0].width = 0.6;
+await intervals.get(2000)();
+assert.equal($('bars').children[0],bar);
+assert.equal(bar.width,216);
+assert.equal($('visits').children[0].children[1],entryButton);
+assert.equal($('totals').children[0],total);
+assert.match($('visits').children[0].children[0].children[0].textContent,/32s/);
+state.sessions[0].end -= 2;
+state.visits[0].duration -= 2;
+state.visits[0].width = 0.5;
+await intervals.get(2000)();
 assert.equal(bar.x, 90);
 assert.equal(bar.width, 180);
 bar.onclick();
@@ -434,6 +541,15 @@ Object.assign(state, {watch:'', standby:'grant', paused:false, standbyUntil:1180
 await events.pageshow();
 assert.equal($('arm').hidden, false);
 assert.equal($('observation').textContent, 'Ready to start');
+Object.assign(state,{tracking:false,barks:true,whimpers:true});
+await events.pageshow();
+assert.match($('last').textContent,/Barking · Whimpering & howling/);
+assert.equal($('arm').textContent, 'Start monitoring');
+Object.assign(state,{soundEnabled:false,barks:false,whimpers:false});
+await events.pageshow();
+assert.equal($('last').textContent,'Camera only');
+assert.equal($('arm').textContent,'Start camera');
+Object.assign(state,{tracking:true,soundEnabled:true,barks:true});
 assert.match($('until').textContent, /^Session ends at /);
 delete state.standbyUntil;
 state.sessionSeconds = 10800;
@@ -551,19 +667,142 @@ for (const paused of [false,true]) {
     await events.pageshow();
     $('disarm').onclick();
     assert.equal($('finishStandby').disabled,false);
-    assert.match($('nextSession').textContent,/15m/);
+    assert.match($('nextSession').textContent,/start a new session/);
+    assert.doesNotMatch($('nextSession').textContent,/15m/);
     await $(ready ? 'finishStandby' : 'finishOff').onclick();
     assert.equal($('finish').open,false);
     assert.equal($('arm').hidden,!ready);
     assert.equal(calls.at(-2),paused ? (ready ? '/standby/new' : '/standby/end') : (ready ? '/return-to-standby' : '/disarm'));
   }
 }
+rejectSave = true;
+Object.assign(state,{watch:'failed-save',paused:false,standby:null});
+await events.pageshow();
+$('disarm').onclick();
+await $('finishOff').onclick();
+assert.match($('notice').textContent,/Retry save/);
+assert.equal($('controls').hidden,true);
+rejectSave = false;
 Object.assign(state,{watch:'old'});
 await events.pageshow();
 $('disarm').onclick();
 state.watch = 'replacement';
 await events.pageshow();
 assert.equal($('finish').open,false);
+document.PushManager = {};
+document.Notification = {permission:'default'};
+state.pushKey = Buffer.alloc(65,1).toString('base64url');
+state.pushEnabled = false;
+await events.pageshow();
+await setImmediate();
+assert.equal($('bell').hidden, false);
+assert.equal($('alerts').hidden, false);
+assert.equal($('enableAlerts').disabled, false);
+assert.equal(subscriptions,0);
+$('dismissAlerts').onclick();
+assert.equal(session.get('couchwatch.alerts.dismissed'),'1');
+await events.pageshow();
+assert.equal($('alerts').hidden,true);
+assert.equal(subscriptions,0);
+$('bell').onclick();
+assert.equal($('alerts').hidden,false);
+await setImmediate();
+await $('enableAlerts').onclick();
+await setImmediate();
+assert.equal(subscriptions,1);
+assert.equal($('enableAlerts').hidden,true);
+assert.equal($('sendPushTest').hidden,false);
+assert.ok(!calls.includes('/push/test'));
+await $('sendPushTest').onclick();
+assert.equal(calls.at(-2),'/push/test');
+assert.match($('alertResult').textContent,/Lock your iPhone/);
+const worker = {}, alerts = [];
+runInNewContext(asset('push.js'), {self:{
+  addEventListener(name,fn) { worker[name]=fn; },
+  registration:{showNotification:async (...args) => alerts.push(args)}
+}});
+worker.push({data:{text: () => 'Barking detected'}, waitUntil(promise) { assert.ok(promise); }});
+assert.equal(alerts[0][0],'CouchWatch');
+assert.equal(alerts[0][1].body,'Barking detected');
+assert.equal($('muteSession').hidden,true);
+await $('muteShort').onclick();
+assert.equal(state.pushMutedUntil,state.now + 900);
+assert.equal($('bell').className,'muted');
+assert.equal($('unmute').hidden,false);
+assert.equal($('sendPushTest').hidden,true);
+assert.match($('alertTitle').textContent,/Muted until/);
+$('dismissAlerts').onclick();
+await events.pageshow();
+await setImmediate();
+assert.equal($('bell').className,'muted');
+$('bell').onclick();
+await setImmediate();
+await $('unmute').onclick();
+assert.equal($('bell').className,'on');
+await $('muteHour').onclick();
+assert.equal(state.pushMutedUntil,state.now + 3600);
+Object.assign(state, {pushSession:'ongoing',pushMuted:false,pushMutedUntil:undefined});
+await events.pageshow();
+await setImmediate();
+assert.equal($('muteSession').hidden,false);
+await $('muteSession').onclick();
+assert.equal($('alertTitle').textContent,'Muted for this session');
+assert.equal(unsubscriptions,0);
+Object.assign(state,{pushMuted:false,pushSession:'new-session'});
+await events.pageshow();
+await setImmediate();
+assert.equal($('bell').className,'on');
+assert.equal($('unmute').hidden,true);
+
+// The Mac still has a registration after the browser loses its subscription.
+activeSubscription = null;
+await events.pageshow();
+await setImmediate();
+assert.equal($('alertTitle').textContent,'Notifications disconnected');
+assert.equal($('sendPushTest').hidden,true);
+assert.equal($('enableAlerts').hidden,false);
+assert.equal($('enableAlerts').textContent,'Reconnect notifications');
+assert.equal(subscriptions,1);
+await $('enableAlerts').onclick();
+await setImmediate();
+assert.equal($('alertTitle').textContent,'Notifications on');
+assert.equal(subscriptions,2);
+
+// A subscription for the same signing key with different credentials also needs repair.
+activeSubscription.toJSON = () => ({endpoint:'https://web.push.apple.com/changed',keys:{auth:'auth',p256dh:'receiver'}});
+await events.focus();
+await setImmediate();
+assert.equal($('alertTitle').textContent,'Notifications disconnected');
+assert.equal(subscriptions,2);
+activeSubscription.options.applicationServerKey = new Uint8Array(65);
+await events.pageshow();
+await setImmediate();
+assert.equal(unsubscriptions,1);
+assert.equal($('enableAlerts').textContent,'Reconnect notifications');
+await $('enableAlerts').onclick();
+await setImmediate();
+assert.equal($('alertTitle').textContent,'Notifications on');
+failCheck = true;
+await events.pageshow();
+await setImmediate();
+assert.equal($('enableAlerts').textContent,'Check again');
+assert.equal($('sendPushTest').hidden,true);
+failCheck = false;
+await $('enableAlerts').onclick();
+assert.equal($('alertTitle').textContent,'Notifications on');
+assert.equal(subscriptions,3);
+console.log('Missing, changed and stale-key subscriptions, explicit repair and temporary check failure passed.');
+await $('disableAlerts').onclick();
+assert.equal($('alerts').hidden,true);
+assert.equal(state.pushEnabled,false);
+assert.equal(unsubscriptions,2);
+document.Notification.permission = 'denied';
+await events.pageshow();
+$('bell').onclick();
+assert.equal($('enableAlerts').hidden,true);
+assert.match($('alertHelp').textContent,/iPhone Settings/);
+assert.equal(subscriptions,3);
+console.log('Notification dismissal, opt-in, simulated delivery, timed and session mute, opt-out and denied permission passed.');
 Object.assign(state, {watch:'', standby:'grant2', dashboardVersion:'new-version'});
 await events.pageshow();
 assert.equal(reloads, 1);

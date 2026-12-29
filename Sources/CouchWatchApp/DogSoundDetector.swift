@@ -5,6 +5,7 @@ import CouchWatch
 /// Each burst contributes one marker. Adjacent classifier windows overlap.
 struct DogSoundGate {
     private var last: [DogSound.Kind:Date] = [:]
+    private var enabled = Set(DogSound.Kind.allCases)
     private(set) var continuingBark: Date?
     private var barkStart: Date?
     static let minimumScore = 0.65
@@ -13,9 +14,15 @@ struct DogSoundGate {
         "dog_whimper": .whimper, "dog_howl": .howl
     ]
 
+    mutating func setEnabled(barks: Bool, whimpersAndHowls: Bool) {
+        enabled = Set(DogSound.Kind.allCases.filter { $0 == .bark ? barks : whimpersAndHowls })
+        last = last.filter { enabled.contains($0.key) }
+        if !barks { barkStart = nil; continuingBark = nil }
+    }
+
     mutating func event(label: String, score: Double, at time: Date) -> DogSound? {
         continuingBark = nil
-        guard let kind = Self.labels[label], score >= Self.minimumScore else { return nil }
+        guard let kind = Self.labels[label], enabled.contains(kind), score >= Self.minimumScore else { return nil }
         let previous = last[kind]
         last[kind] = time
         if let previous, time.timeIntervalSince(previous) < 5 {
@@ -32,6 +39,7 @@ enum DogSoundSignal {
 }
 
 protocol DogSoundSource: AnyObject {
+    func setEnabled(barks: Bool, whimpersAndHowls: Bool)
     func start(clips: SoundClipBuffer, _ receive: @escaping (DogSoundSignal) -> Void)
     func stop()
 }
@@ -44,6 +52,12 @@ final class DogSoundDetector: NSObject, DogSoundSource, SNResultsObserving {
     private var gate = DogSoundGate()
     private var receive: ((DogSoundSignal) -> Void)?
     private var origin = Date()
+
+    func setEnabled(barks: Bool, whimpersAndHowls: Bool) {
+        queue.async {
+            self.gate.setEnabled(barks: barks, whimpersAndHowls: whimpersAndHowls)
+        }
+    }
 
     static func classifier() throws -> SNClassifySoundRequest {
         let request = try SNClassifySoundRequest(classifierIdentifier: .version1)

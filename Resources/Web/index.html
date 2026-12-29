@@ -4,25 +4,52 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#17171f">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="CouchWatch">
   <link id="touchIcon" rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link id="tabIcon" rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png">
   <title>CouchWatch</title>
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/activity.js"></script>
+  <script defer src="/alerts.js"></script>
+  <script defer src="/player.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
 <main>
   <header>
     <svg viewBox="0 0 42 42" width="36" height="36" fill="currentColor" aria-hidden="true">
-      <ellipse cx="7" cy="17" rx="4" ry="6" transform="rotate(-25 7 17)"/>
-      <ellipse cx="16" cy="10" rx="4" ry="6"/><ellipse cx="26" cy="10" rx="4" ry="6"/>
-      <ellipse cx="35" cy="17" rx="4" ry="6" transform="rotate(25 35 17)"/>
-      <path d="M8 32C8 27 15 18 21 18S34 27 34 32Q34 39 25 36Q21 34 17 36Q8 39 8 32"/>
+      <g id="paw">
+        <ellipse cx="7" cy="17" rx="4" ry="6" transform="rotate(-25 7 17)"/>
+        <ellipse cx="16" cy="10" rx="4" ry="6"/><ellipse cx="26" cy="10" rx="4" ry="6"/>
+        <ellipse cx="35" cy="17" rx="4" ry="6" transform="rotate(25 35 17)"/>
+        <path d="M8 32C8 27 15 18 21 18S34 27 34 32Q34 39 25 36Q21 34 17 36Q8 39 8 32"/>
+      </g>
     </svg>
     <h1 id="title">CouchWatch</h1>
-    <span id="connection" role="status">Connecting</span>
+    <span id="connection" role="status" hidden>Connecting</span>
+    <button id="bell" hidden aria-label="Notifications" aria-controls="alerts" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 10a7 7 0 0 1 14 0c0 3 1 5 2 7H3c1-2 2-4 2-7ZM10 20a2.5 2.5 0 0 0 4 0"/>
+        <path class="muteSlash" d="M3 3l18 18"/>
+      </svg>
+    </button>
   </header>
+  <div id="linkState">
+    <div class="linkMark" aria-hidden="true">
+      <svg viewBox="0 0 42 42" width="46" height="46" fill="currentColor"><use href="#paw"/></svg>
+      <svg class="lostLink" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M3 3l18 18M2 8q2-2 5-3m4-1q6 0 11 4M5 12q2-2 5-2m6 0 3 2M8 16q4-3 8 0M12 20h.01"/>
+      </svg>
+    </div>
+    <div role="status" aria-atomic="true">
+      <h2 id="linkTitle">Connecting to your Mac…</h2>
+      <p id="linkHint">Checking the camera status.</p>
+    </div>
+    <button id="retryLink" class="primary" hidden>Try again</button>
+    <p id="lastContact" hidden></p>
+  </div>
   <p id="notice" role="status" hidden></p>
   <form id="pair" hidden>
     <h2>Pair this iPhone</h2>
@@ -32,6 +59,28 @@
     <button class="primary">Pair with Mac</button>
   </form>
   <div id="dashboard" hidden>
+    <section id="alerts" hidden aria-labelledby="alertTitle">
+      <h3 id="alertTitle">Get notified</h3>
+      <button id="dismissAlerts" aria-label="Dismiss notifications panel">
+        <svg viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13"/></svg>
+      </button>
+      <p id="alertHelp"></p>
+      <div id="muteChoices" hidden role="group" aria-labelledby="muteLabel">
+        <strong id="muteLabel">Mute notifications</strong>
+        <div class="row">
+          <button id="muteShort">15 min</button>
+          <button id="muteHour">1 hour</button>
+          <button id="muteSession">This session</button>
+        </div>
+      </div>
+      <button id="unmute" class="primary" hidden>Unmute notifications</button>
+      <div class="row">
+        <button id="enableAlerts" class="primary" disabled>Enable notifications</button>
+        <button id="sendPushTest" hidden>Send test</button>
+        <button id="disableAlerts" hidden>Turn off</button>
+      </div>
+      <p id="alertResult" role="status" hidden></p>
+    </section>
     <section>
       <div class="eyebrow" id="until"></div>
       <div class="observation">
@@ -97,11 +146,15 @@
   </div>
   <dialog id="finish" aria-labelledby="finishTitle" aria-describedby="finishHelp">
     <h3 id="finishTitle">End session?</h3>
-    <p id="finishHelp">Both options save this session to History and turn off the camera and microphone.</p>
-    <button id="finishStandby" class="primary" aria-describedby="nextSession">End &amp; return to standby</button>
-    <p id="nextSession"></p>
-    <button id="finishOff">End &amp; turn off</button>
-    <p>Starting again requires setup on your Mac.</p>
+    <p id="finishHelp">This session will be saved to Activity.</p>
+    <button id="finishStandby" class="primary" aria-describedby="nextSession">Return to standby</button>
+    <button id="finishOff" aria-describedby="offHelp">Turn off</button>
+    <details id="finishDetails">
+      <summary>What’s the difference?</summary>
+      <p>Both options turn off the camera and microphone.</p>
+      <p id="nextSession"></p>
+      <p id="offHelp">If you turn off CouchWatch, you’ll need your Mac to start again.</p>
+    </details>
     <button id="finishCancel" autofocus>Cancel</button>
   </dialog>
   <dialog id="photo"><h3 id="caption"></h3><img alt="Couch visit" id="evidence"><button id="close">Close</button></dialog>

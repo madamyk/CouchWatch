@@ -94,6 +94,10 @@ final class TrackingTests: XCTestCase {
         await camera.send(image, at: start.addingTimeInterval(2), detection: id, result: .evaluate([]))
         XCTAssertEqual(monitor.phoneObservation.indicator, .notDetected)
         XCTAssertEqual(monitor.phoneObservation.title, "Dog not detected")
+        monitor.dogName = "  Zara "
+        XCTAssertEqual(monitor.phoneObservation.title, "Zara not detected")
+        monitor.dogName = "  "
+        XCTAssertEqual(monitor.phoneObservation.title, "Dog not detected")
         XCTAssertEqual(monitor.sighting?.pending, false)
         for index in 2...16 {
             await camera.send(image, at: start.addingTimeInterval(Double(index * 2)), detection: id, result: dog(0.21))
@@ -361,6 +365,42 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(monitor.visits.count, 1)
     }
 
+    @MainActor func testLegacyAreaAlertStaysWithLastLayoutOnly() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        var old = WatchArea.couch
+        old.name = "Bed"
+        let layout = "seat.old.48x32", other = "seat.test.48x32"
+        defaults.set(try JSONEncoder().encode([old]), forKey: "areas." + layout)
+        defaults.set(try JSONEncoder().encode([WatchArea.couch]), forKey: "areas." + other)
+        defaults.set(layout, forKey: "lastAreaLayout")
+        var alerts = AlertPreferences()
+        alerts.areaIDs.insert(old.id)
+        defaults.set(try JSONEncoder().encode(alerts), forKey: "alertPreferences")
+        func launch() throws -> Monitor {
+            Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        }
+        let first = try launch()
+        let bed = first.areas[0]
+        XCTAssertNotEqual(bed.id, old.id)
+        XCTAssertEqual(first.alerts.areaIDs, [bed.id])
+        try await camera.preparePreview(first)
+        let otherID = first.areas[0].id
+        XCTAssertNotEqual(otherID, bed.id)
+        XCTAssertNotEqual(otherID, old.id)
+        XCTAssertFalse(first.alerts.areaIDs.contains(otherID))
+        first.stop()
+        let next = try launch()
+        XCTAssertEqual(next.alerts.areaIDs, [bed.id])
+        XCTAssertEqual(next.areas.first?.id, otherID)
+        defaults.removeObject(forKey: "areas." + other)
+        try await camera.preparePreview(next)
+        XCTAssertFalse([old.id, bed.id, otherID].contains(next.areas[0].id))
+        next.stop()
+    }
+
     @MainActor func testCancelledSetupRestoresPreferencesAndValidLayout() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -399,6 +439,41 @@ final class TrackingTests: XCTestCase {
         XCTAssertNil(try newMonitor().stopAt)
         defaults.set(Date.distantPast, forKey: "pendingStopAt")
         XCTAssertNil(try newMonitor().stopAt)
+    }
+
+    @MainActor func testDisplayAwakeOnlyDuringLocalMonitoring() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        defer { monitor.stop() }
+        XCTAssertFalse(monitor.keepDisplayAwake)
+        try await camera.preparePreview(monitor)
+        await monitor.arm()
+        XCTAssertFalse(monitor.keepingDisplayAwake)
+        monitor.keepDisplayAwake = true
+        XCTAssertTrue(monitor.keepingDisplayAwake)
+        monitor.keepDisplayAwake = false
+        XCTAssertFalse(monitor.keepingDisplayAwake)
+        XCTAssertFalse(monitor.keepDisplayAwake)
+        monitor.stop()
+
+        try await camera.preparePreview(monitor)
+        monitor.keepDisplayAwake = true
+        XCTAssertTrue(defaults.bool(forKey: "keepDisplayAwake"))
+        XCTAssertFalse(monitor.keepingDisplayAwake)
+        let image = try XCTUnwrap(monitor.image)
+        await monitor.arm()
+        XCTAssertTrue(monitor.keepingDisplayAwake)
+        XCTAssertTrue(monitor.pause())
+        XCTAssertFalse(monitor.keepingDisplayAwake)
+        monitor.resumeOnMac()
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertTrue(monitor.keepingDisplayAwake)
+        monitor.stop()
+        XCTAssertFalse(monitor.keepingDisplayAwake)
     }
 
     @MainActor func testAreaEditorPersistsAcrossWatches() async throws {

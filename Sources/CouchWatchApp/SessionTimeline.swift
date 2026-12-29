@@ -87,7 +87,7 @@ struct EventImage: View {
             Color.black.opacity(0.15)
             if let cached, cached.0 == event.id {
                 Image(nsImage: cached.1).resizable().scaledToFit()
-            } else if event.photo == nil {
+            } else {
                 Image(systemName: "photo.badge.exclamationmark").foregroundStyle(.secondary)
             }
         }
@@ -382,7 +382,7 @@ struct SessionTimeline: View {
                         }.buttonStyle(.plain).accessibilityLabel("Enlarge barking photo")
                         Text("Dog detected during this episode").font(.caption).foregroundStyle(.secondary)
                     } else if let focus {
-                        let preview = focus.photo == nil ? (report.activity.first { $0.id == focus.visit.id }?.entry ?? focus) : focus
+                        let preview = focus.hasPhoto ? focus : (report.activity.first { $0.id == focus.visit.id }?.entry ?? focus)
                         Button { expanded = preview.id } label: {
                             EventImage(event: preview).overlay(alignment: .bottomTrailing) {
                                 HStack(spacing: 6) {
@@ -392,7 +392,7 @@ struct SessionTimeline: View {
                                 .foregroundStyle(.white).padding(7).background(.black.opacity(0.65), in: Capsule()).padding(8)
                             }
                         }.buttonStyle(.plain).accessibilityLabel("Enlarge " + preview.title + " photo")
-                        Text(focus.photo == nil ? "No exit photo · Showing the entry photo for " + focus.visit.area.name :
+                        Text(!focus.hasPhoto ? "No exit photo · Showing the entry photo for " + focus.visit.area.name :
                             showingSounds ? "Visit photo · Taken at a different check" :
                             "Photo from the confirming check · Time of first observation")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -431,24 +431,28 @@ struct SessionTimeline: View {
                 }.padding()
             }
         }
-        if report.session.estimated {
-            Text("Earlier session · Full session duration wasn’t recorded.")
-                .font(.callout).foregroundStyle(.secondary)
-        } else if report.session.outside == nil {
-            Text("Earlier session · Detections outside marked areas weren’t recorded separately.")
-                .font(.callout).foregroundStyle(.secondary)
-        } else {
-            let notes = categories.compactMap { stat -> String? in
-                switch stat.id {
-                case "outside": "Other place means visible outside marked areas."
-                case "unknown": "Not detected includes gaps without a confirmed location and time with tracking off."
-                default: nil
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            if report.session.estimated {
+                Text("Earlier session · Full session duration wasn’t recorded.")
+            } else if report.session.outside == nil {
+                Text("Earlier session · Detections outside marked areas weren’t recorded separately.")
+            } else {
+                let notes = categories.compactMap { stat -> String? in
+                    switch stat.id {
+                    case "outside": "Other place means visible outside marked areas."
+                    case "unknown": "Not detected includes gaps without a confirmed location and time with tracking off."
+                    default: nil
+                    }
+                }
+                if !notes.isEmpty {
+                    Text(notes.joined(separator: " "))
                 }
             }
-            if !notes.isEmpty {
-                Text(notes.joined(separator: " ")).font(.callout).foregroundStyle(.secondary)
-            }
+            Spacer(minLength: 0)
+            Label("Photos kept 24h · Archives 7 days", systemImage: "lock")
+                .fixedSize()
         }
+        .font(.callout).foregroundStyle(.secondary)
     }
 }
 
@@ -644,17 +648,8 @@ private struct SessionScrubber: View {
                     .font(.callout.bold())
                     if let photo {
                         BarkImage(photo: photo, monitor: monitor).frame(width: 172)
-                            .overlay(alignment: .bottomLeading) {
-                                Text("Barking · " + photo.time.preciseTime).font(.caption.monospacedDigit())
-                                    .foregroundStyle(.white).padding(4).background(.black.opacity(0.7), in: Capsule()).padding(5)
-                            }
-                    } else if group == nil, let event = cursor.event, event.photo != nil {
+                    } else if group == nil, let event = cursor.event, event.hasPhoto {
                         EventImage(event: event).frame(width: 172)
-                            .overlay(alignment: .bottomLeading) {
-                                Text(event.photoLabel).font(.caption.monospacedDigit())
-                                    .foregroundStyle(.white).padding(4)
-                                    .background(.black.opacity(0.7), in: Capsule()).padding(5)
-                            }
                     }
                 }
                 .padding(8).frame(width: 188)

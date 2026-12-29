@@ -1,0 +1,408 @@
+'use strict';
+
+function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, getStatus}) {
+  const reasons = {paused:'Paused', open:'In progress', exit:'Left area', interrupted:'Interrupted', stopped:'Watch ended', trackingOff:'Tracking turned off'};
+  let picture, historyKey;
+  function closePhoto() {
+    $('photo').close();
+    $('evidence').removeAttribute('src');
+    picture = null;
+  }
+  $('close').onclick = closePhoto;
+  $('evidence').onerror = () => { closePhoto(); notice('This photo is no longer available.'); };
+  const visitDate = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Warsaw', day:'numeric', month:'short'});
+  const dated = (seconds, span) => visitDate.format(seconds * 1000) + ' · ' + rangeTime(seconds, span);
+  const describe = v => v.area + ' · ' + time(v.start) + ' – ' + (v.end ? time(v.end) : 'now') + ' · ' + duration(v.duration);
+  const entryTitle = v => v.entryTitle || 'Entered ' + v.area;
+  const outcome = v => v.outcome || (v.reason === 'lost' ? v.area + ' · Last sighting' : reasons[v.reason]) || 'Visit ended';
+  let reviewSession, reviewVisits = [], previewID, menuKey, selectedSound, scrubbing = false;
+  function openPhoto(v) {
+    picture = v.id;
+    $('caption').textContent = entryTitle(v) + ' · ' + time(v.start) + ' · ' + duration(v.duration);
+    $('evidence').src = '/photo/' + v.id;
+    $('photo').showModal();
+  }
+  function hideSnapshot() {
+    previewID = null;
+    $('snapshot').hidden = true;
+    $('snapshot').removeAttribute('src');
+    $('snapshot').onclick = null;
+  }
+  const clip = $('clip');
+  let clipID;
+  function selectClip(sound) {
+    for (const button of $('soundTimes').children) {
+      button.setAttribute('aria-pressed', String(button.episode === sound?.time));
+    }
+    for (const marker of $('soundTrack').children) {
+      marker.setAttribute('aria-pressed', String(marker.episodes.some(s => s.time === sound?.time)));
+    }
+    if (clipID === sound?.clip) return;
+    clipID = sound?.clip;
+    clip.pause();
+    clip.hidden = !clipID;
+    if (clipID) {
+      clip.setAttribute('aria-label', sound.label + ' · ' + time(sound.time));
+      clip.src = '/sound-clip/' + clipID;
+    } else {
+      clip.removeAttribute('src');
+      clip.load();
+    }
+  }
+  clip.onerror = () => { if (clipID) notice('This sound clip is unavailable.'); };
+  function resetPreview() {
+    scrubbing = false;
+    selectClip();
+    selectedSound = null;
+    hideSnapshot();
+    $('change').textContent = 'Slide through the session.';
+  }
+  // Mirror VisitTimeline's active-time axis. Keep the underlying timestamps for photos and labels.
+  function activeSeconds(chart, at) {
+    const end = Math.min(at, chart.end);
+    let seconds = end - chart.start;
+    for (const [from, to] of chart.pauses || []) {
+      if (from >= end) break;
+      seconds -= Math.min(to, end) - from;
+    }
+    return Math.max(0, seconds);
+  }
+  function wallTime(chart, seconds) {
+    let at = chart.start + seconds;
+    for (const [from, to] of chart.pauses || []) {
+      if (from > at || to >= chart.end) break;
+      at += to - from;
+    }
+    return Math.min(chart.end, at);
+  }
+  function scrub() {
+    if (!reviewSession) return;
+    scrubbing = true;
+    const at = wallTime(reviewSession, Number($('slider').value));
+    const sound = reviewSession.sounds?.find(s => s.time === selectedSound);
+    selectClip(sound);
+    if (sound) {
+      const caption = sound.label + ' · ' + time(sound.time) + (sound.photo ? ' · Photo ' + time(sound.captured) : '');
+      $('change').textContent = caption;
+      $('slider').setAttribute('aria-valuetext', caption);
+      if (!sound.photo) return hideSnapshot();
+      if (previewID !== sound.photo) {
+        previewID = sound.photo;
+        const path = '/bark-photo/' + sound.photo;
+        $('snapshot').alt = 'Dog during a barking episode';
+        $('snapshot').src = path;
+        $('snapshot').hidden = false;
+        $('snapshot').onclick = () => {
+          picture = sound.photo;
+          $('caption').textContent = caption;
+          $('evidence').src = path;
+          $('photo').showModal();
+        };
+      }
+      return;
+    }
+    const v = reviewVisits.find(item => item.start <= at && (!item.end || item.end >= at));
+    const ending = v && at === v.end;
+    const paused = reviewSession.pauses?.some(([start, end]) => start <= at && at < end);
+    const gap = paused ? 'Paused' : !reviewSession.outside ? 'No recorded visit' :
+      reviewSession.outside.some(([start, end]) => start <= at && at < end) ? 'Other place' : 'Not detected';
+    const label = !v ? gap : ending ? outcome(v) : entryTitle(v) + ' · Entry ' + time(v.start);
+    $('change').textContent = time(at) + ' · ' + label;
+    $('slider').setAttribute('aria-valuetext', $('change').textContent);
+    if (!v || ending) {
+      hideSnapshot();
+    } else if (previewID !== v.id) {
+      previewID = v.id;
+      $('snapshot').alt = 'Visit entry photo';
+      $('snapshot').src = '/photo/' + v.id;
+      $('snapshot').hidden = false;
+      $('snapshot').onclick = () => openPhoto(v);
+    }
+  }
+  $('slider').oninput = () => { selectedSound = null; scrub(); };
+  $('snapshot').onerror = hideSnapshot;
+  const soundKind = sound => ({Barking:'bark', Whimpering:'whimper', Howling:'howl'}[sound.label] || 'bark');
+  function chooseSound(sound) {
+    selectedSound = sound.time;
+    $('slider').value = String(activeSeconds(reviewSession, sound.time));
+    scrub();
+  }
+
+  function drawSoundTrack(chart, sounds) {
+    const track = $('soundTrack');
+    track.hidden = !sounds.length;
+    if (!sounds.length) return track.replaceChildren();
+    const width = track.clientWidth || 320;
+    const span = Math.max(.001, activeSeconds(chart, chart.end));
+    const groups = [];
+    for (const sound of sounds) {
+      const x = Math.min(width - 22, Math.max(22, width * activeSeconds(chart, sound.time) / span));
+      const previous = groups.at(-1);
+      if (previous && x - previous.x < 44) previous.episodes.push(sound);
+      else groups.push({x, episodes:[sound]});
+    }
+    // Keep the tap targets and keyboard focus stable as a running session grows.
+    if (track.children.length !== groups.length) {
+      track.replaceChildren();
+      for (let i = 0; i < groups.length; i++) track.append(document.createElement('button'));
+    }
+    groups.forEach(({x, episodes}, i) => {
+      const button = track.children[i];
+      button.style.left = x + 'px';
+      button.episodes = episodes;
+      const first = episodes[0];
+      const kind = episodes.every(s => s.label === first.label) ? soundKind(first) : 'bark';
+      button.className = kind;
+      const iconKey = kind + ':' + episodes.length;
+      if (button.iconKey !== iconKey) {
+        button.iconKey = iconKey;
+        button.replaceChildren();
+        button.append(indicatorIcon(kind));
+        if (episodes.length > 1) {
+          const badge = document.createElement('span');
+          badge.textContent = String(episodes.length);
+          button.append(badge);
+        }
+      }
+      let label = first.label + ' · ' + time(first.time);
+      if (episodes.length > 1) {
+        label = episodes.length + ' sounds starting at ' + time(first.time) + '. Tap repeatedly to cycle.';
+      }
+      button.setAttribute('aria-label', label);
+      button.setAttribute('aria-pressed', String(episodes.some(s => s.time === selectedSound)));
+      button.onclick = () => {
+        const index = episodes.findIndex(s => s.time === selectedSound);
+        chooseSound(episodes[(index + 1) % episodes.length]);
+      };
+    });
+  }
+  window.addEventListener('resize', () => {
+    if (reviewSession) drawSoundTrack(reviewSession, reviewSession.sounds);
+  });
+
+  // Duration, percentages and bar geometry change on every live poll. Keep
+  // controls in the DOM while the events they represent stay the same.
+  function layoutChanged(container, parts) {
+    const key = JSON.stringify(parts);
+    if (container.layoutKey === key) return false;
+    container.layoutKey = key;
+    container.replaceChildren();
+    return true;
+  }
+
+  function graph(visits, chart) {
+    $('timeline').hidden = !chart;
+    if (!chart) {
+      layoutChanged($('bars'), null);
+      layoutChanged($('totals'), null);
+      return drawSoundTrack(null, []);
+    }
+    const span = chart.end - chart.start;
+    const endLabel = chart.paused ? 'Paused' : chart.active ? 'Now' : rangeTime(chart.end, span);
+    $('sessionTime').textContent = dated(chart.start, span) + ' – ' + endLabel + ' · Warsaw';
+    const totals = $('totals'), areas = chart.areas.filter(item => item.seconds >= 1);
+    const newTotals = layoutChanged(totals, [chart.id, !!chart.outside, areas.map(a => [a.id,a.name,a.color])]);
+    for (const [index, item] of areas.entries()) {
+      if (newTotals) {
+        const row = document.createElement('div'), label = document.createElement('strong');
+        if (item.id === 'unknown' && chart.outside) {
+          label.className = 'withIcon';
+          label.append(indicatorIcon('notDetected'), item.name);
+        } else {
+          label.textContent = item.name;
+        }
+        if (item.color) row.style.setProperty('--area', item.color);
+        row.append(label, document.createElement('span'));
+        totals.append(row);
+      }
+      const detail = totals.children[index].children[1];
+      const percent = item.fraction > 0 && item.fraction < .01 ? '<1' : Math.round(item.fraction * 100);
+      detail.textContent = duration(item.seconds) + (item.fraction < 0 ? '' : ' · ' + percent + '%');
+    }
+    $('totals').hidden = !$('totals').children.length;
+    const sounds = chart.sounds;
+    drawSoundTrack(chart, sounds);
+    $('sounds').hidden = !sounds.length;
+    const times = $('soundTimes');
+    const key = chart.id + JSON.stringify(sounds);
+    if (times.datasetKey !== key) {
+      $('soundCount').textContent = 'Sounds · ' + sounds.length + (sounds.length === 1 ? ' episode' : ' episodes');
+      $('soundCount').append(indicatorIcon('bark'));
+      times.datasetKey = key;
+      times.replaceChildren();
+      for (const sound of [...sounds].reverse()) {
+        const button = document.createElement('button');
+        button.episode = sound.time;
+        const kind = soundKind(sound);
+        const text = document.createElement('span');
+        text.textContent = sound.label;
+        const stamp = document.createElement('time');
+        stamp.textContent = time(sound.time);
+        button.append(indicatorIcon(kind), text);
+        if (sound.photo) button.append(indicatorIcon('camera'));
+        if (sound.clip) button.append(indicatorIcon('clip'));
+        button.append(stamp);
+        button.setAttribute('aria-label', sound.label + ' · ' + stamp.textContent + (sound.clip ? ' · Clip' : '') + (sound.photo ? ' · Photo' : ''));
+        button.onclick = () => chooseSound(sound);
+        times.append(button);
+      }
+    }
+    const active = activeSeconds(chart, chart.end);
+    $('from').textContent = rangeTime(chart.start, active);
+    $('through').textContent = rangeTime(wallTime(chart, active), active);
+    const scale = 360 / Math.max(0.001, active);
+    const bars = $('bars');
+    layoutChanged(bars, [chart.id, chart.outside?.length, visits.map(v => v.id), chart.pauses?.length]);
+    let position = 0;
+    function bar(shape) {
+      const existing = bars.children[position++];
+      if (existing) return existing;
+      const node = document.createElementNS('http://www.w3.org/2000/svg', shape);
+      bars.append(node);
+      return node;
+    }
+    for (const [start, end] of chart.outside || []) {
+      const rect = bar('rect');
+      const left = activeSeconds(chart, start);
+      const attrs = {x:left * scale, width:(activeSeconds(chart, end) - left) * scale, y:4, height:36, rx:3,
+                     fill:chart.outsideColor, 'aria-label':'Other place · ' + time(start) + ' – ' + time(end)};
+      for (const [name,value] of Object.entries(attrs)) rect.setAttribute(name, value);
+    }
+    for (const v of visits) {
+      const rect = bar('rect');
+      const width = Math.max(4, v.width * 360);
+      const attrs = {x:Math.min(360 - width, v.offset * 360), width, y:4, height:36, rx:3,
+                     fill:v.color, tabindex:0, role:'button', 'aria-label':describe(v)};
+      for (const [name,value] of Object.entries(attrs)) rect.setAttribute(name, value);
+      rect.onclick = () => openPhoto(v);
+      rect.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openPhoto(v); }
+      };
+    }
+    for (const [start, end] of chart.pauses || []) {
+      const x = Math.min(350, Math.max(10, activeSeconds(chart, start) * scale));
+      const mark = bar('path');
+      mark.setAttribute('d', 'M0 -10a10 10 0 1 0 0 20a10 10 0 1 0 0 -20M-4 -4h3v8h-3ZM1 -4h3v8H1Z');
+      mark.setAttribute('fill-rule','evenodd');
+      mark.setAttribute('fill','var(--accent)');
+      mark.setAttribute('transform', 'translate(' + x + ' 22)');
+      mark.setAttribute('aria-label','Paused · ' + time(start) + (end > start ? ' – ' + time(end) : ''));
+    }
+  }
+  function timeline(data) {
+    const sessions = data.sessions;
+    const key = JSON.stringify(sessions.map(s => [s.id, s.active]));
+    const select = $('sessions');
+    if (key !== menuKey) {
+      menuKey = key;
+      const previous = select.value;
+      select.replaceChildren();
+      sessions.forEach((s, i) => {
+        const option = document.createElement('option');
+        option.value = i ? s.id : '';
+        option.textContent = s.active ? 'Current session' : i ? dated(s.start, s.end - s.start) : 'Latest session';
+        select.append(option);
+      });
+      select.value = sessions.slice(1).some(s => s.id === previous) ? previous : '';
+      select.hidden = !sessions.length;
+    }
+    const session = sessions.find(s => s.id === select.value) || sessions[0];
+    const visits = data.visits.filter(v => v.session === session?.id);
+    if (picture && !visits.some(v => v.id === picture) && !session?.sounds?.some(s => s.photo === picture)) closePhoto();
+    if (session) session.sounds ??= (session.barks || []).map(time => ({time, label:'Barking'}));
+    const next = JSON.stringify([session, visits, data.dogName]);
+    if (next === historyKey) return;
+    historyKey = next;
+    graph(visits, session);
+    const switched = session?.id !== reviewSession?.id;
+    reviewSession = session;
+    reviewVisits = visits;
+    const span = session ? activeSeconds(session, session.end) : 0;
+    $('scrub').hidden = span === 0;
+    $('slider').max = String(span);
+    if (switched || !span) {
+      $('slider').value = '0';
+      $('slider').removeAttribute('aria-valuetext');
+      resetPreview();
+    } else if (scrubbing) {
+      scrub();
+    }
+    const rebuild = layoutChanged($('visits'), [session?.id, data.dogName,
+      visits.map(v => [v.id, v.area, v.color, v.reason, v.move, v.gapDuration, v.entryTitle, v.outcome])]);
+    if (!session) {
+      if (!rebuild) return;
+      const empty = document.createElement('p');
+      empty.textContent = 'No sessions yet.';
+      $('visits').append(empty);
+    }
+    let rowIndex = 0;
+    for (const [index, v] of visits.entries()) {
+      const previous = visits[index + 1];
+      const title = v.area + ' · ' + duration(v.duration);
+      const range = rangeTime(v.start, v.duration) + ' – ' + (v.end ? rangeTime(v.end, v.duration) : 'Now');
+      if (!rebuild) {
+        const row = $('visits').children[rowIndex++];
+        if (previous && (previous.move || v.gapDuration)) rowIndex++;
+        const [label, detail] = row.children[0].children;
+        if (label.textContent !== title) label.textContent = title;
+        if (detail.textContent !== range) detail.textContent = range;
+        continue;
+      }
+      const row = document.createElement('article'), description = document.createElement('div');
+      const label = document.createElement('strong'), detail = document.createElement('p');
+      label.textContent = title;
+      const result = document.createElement('p');
+      detail.textContent = range;
+      result.textContent = outcome(v);
+      result.className = 'outcome';
+      row.style.setProperty('--area', v.color);
+      description.append(label, detail);
+      if (!v.move && v.reason !== 'lost') description.append(result);
+      row.append(description);
+      const button = document.createElement('button');
+      button.textContent = 'Entry';
+      button.setAttribute('aria-label', entryTitle(v) + ' photo');
+      button.onclick = () => openPhoto(reviewVisits[index]);
+      row.append(button);
+      $('visits').append(row);
+      if (previous?.move) {
+        const move = document.createElement('button');
+        move.className = 'between transfer';
+        move.setAttribute('aria-label', entryTitle(v) + ' photo');
+        move.onclick = () => openPhoto(reviewVisits[index]);
+        for (const zone of [previous, v]) {
+          if (zone === v) {
+            const direction = document.createElement('span');
+            direction.textContent = 'to';
+            move.append(direction);
+          }
+          const name = document.createElement('span');
+          name.style.setProperty('--area', zone.color);
+          name.textContent = zone.area;
+          move.append(name);
+        }
+        $('visits').append(move);
+      } else if (previous && v.gapDuration) {
+        const gap = document.createElement('div');
+        gap.className = 'between gap';
+        const name = data.dogName?.trim();
+        if (name) {
+          const dog = document.createElement('span');
+          dog.textContent = name;
+          gap.append(dog);
+        }
+        const elapsed = document.createElement('strong');
+        elapsed.textContent = v.gapDuration;
+        gap.append(name ? ' away for ' : 'Away for ', elapsed);
+        $('visits').append(gap);
+      }
+    }
+  }
+  $('sessions').onchange = () => { const data = getStatus(); if (data) timeline(data); };
+
+  return {
+    render: timeline,
+    hide() { closePhoto(); resetPreview(); },
+    invalidate() { historyKey = menuKey = undefined; }
+  };
+}
