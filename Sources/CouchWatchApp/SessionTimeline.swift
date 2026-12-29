@@ -150,7 +150,7 @@ struct SessionTimeline: View {
                     emptyHistory
                 }
             }
-            .padding(.horizontal, 22).padding(.vertical, 16)
+            .padding(.horizontal, 22).padding(.top, 24).padding(.bottom, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: watch == nil ? .center : .topLeading)
             .background(palette.surface)
         }
