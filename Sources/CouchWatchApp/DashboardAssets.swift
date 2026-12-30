@@ -4,7 +4,7 @@ import Foundation
 /// The paired dashboard and the development preview serve the same allowlist.
 /// A request path is only a dictionary key, never a path on the Mac.
 @MainActor final class DashboardAssets {
-    static let scripts = ["activity.js", "alerts.js", "player.js", "app.js"]
+    static let scripts = ["activity.js", "alerts.js", "talk.js", "player.js", "app.js"]
     private static let versioned = (scripts + ["style.css"]).map { "/" + $0 }
     private let resources: URL
     private var icon = HomeScreenIcon()

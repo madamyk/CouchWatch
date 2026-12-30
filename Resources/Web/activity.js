@@ -50,12 +50,19 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     }
   }
   clip.onerror = () => { if (clipID) notice('This sound clip is unavailable.'); };
+  const slider = $('slider'), tracks = $('tracks'), playhead = $('playhead');
+  let pointer, dragged = false;
   function resetPreview() {
+    pointer = null;
+    slider.value = '0';
+    if (reviewSession) slider.setAttribute('aria-valuetext', time(reviewSession.start));
+    else slider.removeAttribute('aria-valuetext');
+    playhead.style.left = '0%';
     scrubbing = false;
     selectClip();
     selectedSound = null;
     hideSnapshot();
-    $('change').textContent = 'Slide through the session.';
+    $('change').textContent = 'Drag across the timeline to review.';
   }
   // Mirror VisitTimeline's active-time axis. Keep the underlying timestamps for photos and labels.
   function activeSeconds(chart, at) {
@@ -78,13 +85,15 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
   function scrub() {
     if (!reviewSession) return;
     scrubbing = true;
-    const at = wallTime(reviewSession, Number($('slider').value));
+    const seconds = Number(slider.value);
+    playhead.style.left = (100 * seconds / Math.max(.001, slider.max)) + '%';
+    const at = wallTime(reviewSession, seconds);
     const sound = reviewSession.sounds?.find(s => s.time === selectedSound);
     selectClip(sound);
     if (sound) {
       const caption = sound.label + ' · ' + time(sound.time) + (sound.photo ? ' · Photo ' + time(sound.captured) : '');
       $('change').textContent = caption;
-      $('slider').setAttribute('aria-valuetext', caption);
+      slider.setAttribute('aria-valuetext', caption);
       if (!sound.photo) return hideSnapshot();
       if (previewID !== sound.photo) {
         previewID = sound.photo;
@@ -108,7 +117,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       reviewSession.outside.some(([start, end]) => start <= at && at < end) ? 'Other place' : 'Not detected';
     const label = !v ? gap : ending ? outcome(v) : entryTitle(v) + ' · Entry ' + time(v.start);
     $('change').textContent = time(at) + ' · ' + label;
-    $('slider').setAttribute('aria-valuetext', $('change').textContent);
+    slider.setAttribute('aria-valuetext', $('change').textContent);
     if (!v || ending) {
       hideSnapshot();
     } else if (previewID !== v.id) {
@@ -119,12 +128,47 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       $('snapshot').onclick = () => openPhoto(v);
     }
   }
-  $('slider').oninput = () => { selectedSound = null; scrub(); };
+  function scrubTime() {
+    selectedSound = null;
+    scrub();
+  }
+  slider.oninput = scrubTime;
+
+  // Let taps activate photos and sound markers, and vertical swipes scroll the page.
+  function seek(clientX) {
+    const {left, width} = tracks.getBoundingClientRect();
+    const fraction = Math.max(0, Math.min(1, (clientX - left) / width));
+    slider.value = String(fraction * slider.max);
+    scrubTime();
+  }
+  tracks.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || slider.disabled) return;
+    dragged = false;
+    pointer = {id:event.pointerId, start:event.clientX, button:event.target.closest('button,[role="button"]')};
+    (pointer.button || tracks).setPointerCapture(pointer.id);
+  };
+  tracks.onpointermove = event => {
+    if (pointer?.id !== event.pointerId) return;
+    if (!dragged && Math.abs(event.clientX - pointer.start) < 5) return;
+    dragged = true;
+    seek(event.clientX);
+  };
+  tracks.onpointerup = event => {
+    if (pointer?.id !== event.pointerId) return;
+    if (dragged || !pointer.button) seek(event.clientX);
+    pointer = null;
+  };
+  tracks.onpointercancel = tracks.onlostpointercapture = event => {
+    if (pointer?.id === event.pointerId) pointer = null;
+  };
+  tracks.addEventListener('click', event => {
+    if (dragged && event.detail) event.stopPropagation();
+  }, true);
   $('snapshot').onerror = hideSnapshot;
-  const soundKind = sound => ({Barking:'bark', Whimpering:'whimper', Howling:'howl'}[sound.label] || 'bark');
+  const soundKind = sound => sound.talk ? 'mic' : ({Barking:'bark', Whimpering:'whimper', Howling:'howl'}[sound.label] || 'bark');
   function chooseSound(sound) {
     selectedSound = sound.time;
-    $('slider').value = String(activeSeconds(reviewSession, sound.time));
+    slider.value = String(activeSeconds(reviewSession, sound.time));
     scrub();
   }
 
@@ -151,7 +195,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       button.style.left = x + 'px';
       button.episodes = episodes;
       const first = episodes[0];
-      const kind = episodes.every(s => s.label === first.label) ? soundKind(first) : 'bark';
+      const kind = episodes.some(s => s.talk) ? 'mic' : episodes.every(s => s.label === first.label) ? soundKind(first) : 'bark';
       button.className = kind;
       const iconKey = kind + ':' + episodes.length;
       if (button.iconKey !== iconKey) {
@@ -250,6 +294,8 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     const active = activeSeconds(chart, chart.end);
     $('from').textContent = rangeTime(chart.start, active);
     $('through').textContent = rangeTime(wallTime(chart, active), active);
+    const middle = rangeTime(wallTime(chart, active / 2), active);
+    $('midpoint').textContent = middle === $('from').textContent || middle === $('through').textContent ? '' : middle;
     const scale = 360 / Math.max(0.001, active);
     const bars = $('bars');
     layoutChanged(bars, [chart.id, chart.outside?.length, visits.map(v => v.id), chart.pauses?.length]);
@@ -264,14 +310,14 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     for (const [start, end] of chart.outside || []) {
       const rect = bar('rect');
       const left = activeSeconds(chart, start);
-      const attrs = {x:left * scale, width:(activeSeconds(chart, end) - left) * scale, y:4, height:36, rx:3,
+      const attrs = {x:left * scale, width:(activeSeconds(chart, end) - left) * scale, y:7, height:30, rx:5,
                      fill:chart.outsideColor, 'aria-label':'Other place · ' + time(start) + ' – ' + time(end)};
       for (const [name,value] of Object.entries(attrs)) rect.setAttribute(name, value);
     }
     for (const v of visits) {
       const rect = bar('rect');
       const width = Math.max(4, v.width * 360);
-      const attrs = {x:Math.min(360 - width, v.offset * 360), width, y:4, height:36, rx:3,
+      const attrs = {x:Math.min(360 - width, v.offset * 360), width, y:7, height:30, rx:5,
                      fill:v.color, tabindex:0, role:'button', 'aria-label':describe(v)};
       for (const [name,value] of Object.entries(attrs)) rect.setAttribute(name, value);
       rect.onclick = () => openPhoto(v);
@@ -319,10 +365,9 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     reviewVisits = visits;
     const span = session ? activeSeconds(session, session.end) : 0;
     $('scrub').hidden = span === 0;
-    $('slider').max = String(span);
+    slider.disabled = !span;
+    slider.max = String(span);
     if (switched || !span) {
-      $('slider').value = '0';
-      $('slider').removeAttribute('aria-valuetext');
       resetPreview();
     } else if (scrubbing) {
       scrub();

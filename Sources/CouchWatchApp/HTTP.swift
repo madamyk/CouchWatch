@@ -2,32 +2,63 @@ import Foundation
 import Network
 
 // A deliberately small HTTP/1.1 endpoint behind Serve. One request per
-// connection, no uploads, pipelining, chunked bodies or filesystem routing.
+// connection. Only the live talk endpoint accepts a bounded, fixed-size PCM body.
 struct Request {
     let method: String
     let path: String
     let headers: [String: String]
+    let body: Data
+
+    struct Head {
+        let method: String
+        let path: String
+        let headers: [String:String]
+        let length: Int
+
+        init?(_ bytes: Data) {
+            guard bytes.count <= 16384, bytes.suffix(4) == Data("\r\n\r\n".utf8),
+                  let text = String(data: bytes.dropLast(4), encoding: .utf8) else { return nil }
+            let lines = text.components(separatedBy: "\r\n")
+            let first = lines[0].components(separatedBy: " ")
+            guard first.count == 3, first[2] == "HTTP/1.1", ["GET","HEAD","POST"].contains(first[0]),
+                  first[1].first == "/", first[1].utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+            method = first[0]
+            path = first[1]
+            var fields: [String:String] = [:]
+            for line in lines.dropFirst() {
+                guard let colon = line.firstIndex(of: ":"), colon != line.startIndex,
+                      line.utf8.allSatisfy({ $0 >= 32 && $0 != 127 }) else { return nil }
+                let key = line[..<colon].lowercased()
+                guard key.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }),
+                      fields[key] == nil else { return nil }
+                fields[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+            guard fields["transfer-encoding"] == nil, fields["content-encoding"] == nil else { return nil }
+            let raw = fields["content-length"] ?? "0"
+            if method == "POST", path == "/talk" {
+                guard fields["content-type"] == "application/octet-stream",
+                      let size = Int(raw), String(size) == raw, VoiceMessage.valid(bytes: size) else { return nil }
+                length = size
+            } else {
+                guard raw == "0" else { return nil }
+                length = 0
+            }
+            headers = fields
+        }
+    }
 
     init?(_ bytes: Data) {
-        guard bytes.count <= 16384, bytes.suffix(4) == Data("\r\n\r\n".utf8),
-              let text = String(data: bytes.dropLast(4), encoding: .utf8) else { return nil }
-        let lines = text.components(separatedBy: "\r\n")
-        let first = lines[0].components(separatedBy: " ")
-        guard first.count == 3, first[2] == "HTTP/1.1", ["GET","HEAD","POST"].contains(first[0]),
-              first[1].first == "/", first[1].utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
-        method = first[0]
-        path = first[1]
-        var fields: [String:String] = [:]
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":"), colon != line.startIndex,
-                  line.utf8.allSatisfy({ $0 >= 32 && $0 != 127 }) else { return nil }
-            let key = line[..<colon].lowercased()
-            guard key.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }),
-                  fields[key] == nil else { return nil }
-            fields[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        }
-        guard fields["transfer-encoding"] == nil, fields["content-length"] ?? "0" == "0" else { return nil }
-        headers = fields
+        guard let boundary = bytes.range(of: Data("\r\n\r\n".utf8))?.upperBound,
+              let head = Head(bytes.prefix(upTo: boundary)) else { return nil }
+        self.init(head, body: Data(bytes[boundary...]))
+    }
+
+    init?(_ head: Head, body: Data) {
+        guard body.count == head.length else { return nil }
+        method = head.method
+        path = head.path
+        headers = head.headers
+        self.body = body
     }
 }
 
@@ -132,7 +163,7 @@ struct Response {
                     guard let client else { return }
                     self?.close(client)
                 }
-                self.receive(client, Data())
+                self.receive(client, Data(), head: nil)
             }
         }
         listener.start(queue: .main)
@@ -150,23 +181,45 @@ struct Response {
         client.cancel()
     }
 
-    private func receive(_ client: NWConnection, _ buffer: Data) {
-        client.receive(minimumIncompleteLength: 1, maximumLength: 16384 - buffer.count) {
+    private func receive(_ client: NWConnection, _ buffer: Data, head: Request.Head?) {
+        let remaining = (head?.length ?? 16384) - buffer.count
+        // Coalesce a fragmented upload instead of copying the whole body for each packet.
+        let minimum = head == nil ? 1 : min(remaining, 32768)
+        client.receive(minimumIncompleteLength: minimum, maximumLength: remaining) {
             [weak self] chunk, _, complete, error in
             MainActor.assumeIsolated {
                 guard let self, self.connections[ObjectIdentifier(client)] != nil else { return }
                 guard error == nil, let chunk, !chunk.isEmpty else { self.close(client); return }
                 let data = buffer + chunk
-                if !complete && data.count < 16384 && data.range(of: Data("\r\n\r\n".utf8)) == nil {
-                    self.receive(client, data)
-                    return
+                if let head {
+                    self.readBody(client, head, data, complete)
+                } else if let end = data.range(of: Data("\r\n\r\n".utf8))?.upperBound {
+                    guard let header = Request.Head(data.prefix(upTo: end)) else {
+                        self.reply(client, nil)
+                        return
+                    }
+                    self.readBody(client, header, Data(data[end...]), complete)
+                } else if !complete && data.count < 16384 {
+                    self.receive(client, data, head: nil)
+                } else {
+                    self.reply(client, nil)
                 }
-                let request = Request(data)
-                let response = request.map(self.handle) ?? Response(400)
-                client.send(content: response.bytes(head: request?.method == "HEAD"), completion: .contentProcessed {
-                    [weak self] _ in MainActor.assumeIsolated { self?.close(client) }
-                })
             }
         }
+    }
+
+    private func readBody(_ client: NWConnection, _ head: Request.Head, _ body: Data, _ complete: Bool) {
+        if body.count < head.length && !complete {
+            receive(client, body, head: head)
+        } else {
+            reply(client, Request(head, body: body))
+        }
+    }
+
+    private func reply(_ client: NWConnection, _ request: Request?) {
+        let response = request.map(handle) ?? Response(400)
+        client.send(content: response.bytes(head: request?.method == "HEAD"), completion: .contentProcessed {
+            [weak self] _ in MainActor.assumeIsolated { self?.close(client) }
+        })
     }
 }

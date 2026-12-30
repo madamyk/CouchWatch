@@ -69,6 +69,7 @@ import CouchWatch
             }
             details["sounds"] = watch.sounds.map { sound -> [String:Any] in
                 var item: [String:Any] = ["label":sound.kind.title, "time":sound.time.timeIntervalSince1970]
+                if sound.kind == .talk { item["talk"] = true }
                 if let clip = sound.clipID { item["clip"] = clip.uuidString }
                 if let photo = sound.photo {
                     item["photo"] = photo.id.uuidString

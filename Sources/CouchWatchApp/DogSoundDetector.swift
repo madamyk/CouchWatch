@@ -5,7 +5,7 @@ import CouchWatch
 /// Each burst contributes one marker. Adjacent classifier windows overlap.
 struct DogSoundGate {
     private var last: [DogSound.Kind:Date] = [:]
-    private var enabled = Set(DogSound.Kind.allCases)
+    private var enabled = Set(DogSound.Kind.detected)
     private(set) var continuingBark: Date?
     private var barkStart: Date?
     static let minimumScore = 0.65
@@ -15,7 +15,7 @@ struct DogSoundGate {
     ]
 
     mutating func setEnabled(barks: Bool, whimpersAndHowls: Bool) {
-        enabled = Set(DogSound.Kind.allCases.filter { $0 == .bark ? barks : whimpersAndHowls })
+        enabled = Set(DogSound.Kind.detected.filter { $0 == .bark ? barks : whimpersAndHowls })
         last = last.filter { enabled.contains($0.key) }
         if !barks { barkStart = nil; continuingBark = nil }
     }
@@ -54,6 +54,12 @@ final class DogSoundDetector: NSObject, DogSoundSource, SNResultsObserving {
     private var gate = DogSoundGate()
     private var receive: ((DogSoundSignal) -> Void)?
     private var origin = Date()
+    private let playback: PlaybackGate
+
+    init(playback: PlaybackGate = PlaybackGate()) {
+        self.playback = playback
+        super.init()
+    }
 
     func setEnabled(barks: Bool, whimpersAndHowls: Bool) {
         queue.async {
@@ -65,7 +71,7 @@ final class DogSoundDetector: NSObject, DogSoundSource, SNResultsObserving {
         let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
         request.windowDuration = CMTime(seconds: 1, preferredTimescale: 48000)
         request.overlapFactor = 0.5
-        guard Set(request.knownClassifications.compactMap { DogSoundGate.labels[$0] }).count == DogSound.Kind.allCases.count else {
+        guard Set(request.knownClassifications.compactMap { DogSoundGate.labels[$0] }).count == DogSound.Kind.detected.count else {
             throw CocoaError(.featureUnsupported)
         }
         return request
@@ -88,8 +94,10 @@ final class DogSoundDetector: NSObject, DogSoundSource, SNResultsObserving {
                 self.engine = engine
                 clips.configure(rate: Int(format.sampleRate))
                 let liveAudio = self.liveAudio
+                let playback = self.playback
                 var first: AVAudioFramePosition?
                 input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, when in
+                    guard let buffer = playback.filtered(buffer) else { return }
                     if first == nil {
                         let origin = Date().addingTimeInterval(-Double(buffer.frameLength) / format.sampleRate)
                         self?.queue.async { [weak self] in self?.origin = origin }

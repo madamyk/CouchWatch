@@ -83,11 +83,14 @@ struct SessionDurationPicker: View {
         VStack(spacing: 24) {
             Label("Session duration", systemImage: "clock")
                 .font(.system(size: 21, weight: .bold, design: .rounded))
-            Picker("Session duration", selection: $useClock) {
-                Text("Duration").tag(false)
-                Text("Until…").tag(true)
+            DashboardSwitch(options: [false, true], selection: $useClock,
+                            foreground: palette.onFill, highlight: palette.fill,
+                            inactive: .primary, background: Color.primary.opacity(0.08)) { clock in
+                Text(clock ? "Until…" : "Duration")
             }
-            .pickerStyle(.segmented).labelsHidden().controlSize(.large)
+            .frame(width: 222)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Session duration")
             if useClock {
                 HStack(spacing: 8) {
                     Picker("Hour", selection: $hour) {

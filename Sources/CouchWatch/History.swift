@@ -111,6 +111,14 @@ public final class History {
                 try execute("PRAGMA user_version=7")
             }
         }
+        // Talk timestamps have no media relationship. Older builds can still
+        // read dog_sounds without encountering an unknown classification.
+        try execute("""
+            CREATE TABLE IF NOT EXISTS talk_times(
+                session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                time REAL NOT NULL, PRIMARY KEY(session,time)
+            )
+            """)
         try transaction {
             try execute("UPDATE sessions SET end=seen WHERE end IS NULL")
             try execute("UPDATE visits SET end=seen, reason='interrupted' WHERE end IS NULL")
@@ -191,6 +199,13 @@ public final class History {
     }
 
     public func recordSound(_ sound: DogSound, session: UUID) throws {
+        if sound.kind == .talk {
+            try execute("INSERT INTO talk_times SELECT id,?2 FROM sessions WHERE id=?1 AND end IS NULL AND start<=?2") {
+                sqlite3_bind_text($0, 1, session.uuidString, -1, transient)
+                sqlite3_bind_double($0, 2, sound.time.timeIntervalSince1970)
+            }
+            return try requireSessionWrite()
+        }
         try execute("INSERT OR IGNORE INTO dog_sounds SELECT id,?2,?3 FROM sessions WHERE id=?1 AND end IS NULL AND start<=?2") {
             sqlite3_bind_text($0, 1, session.uuidString, -1, transient)
             sqlite3_bind_double($0, 2, sound.time.timeIntervalSince1970)
@@ -265,7 +280,9 @@ public final class History {
             SELECT s.session,s.time,s.kind,p.id,p.captured,c.id FROM dog_sounds s
             LEFT JOIN sound_clips c ON c.session=s.session AND c.time=s.time
             LEFT JOIN bark_photos p ON p.session=s.session AND p.time=s.time
-            ORDER BY s.session,s.time
+            UNION ALL
+            SELECT session,time,'talk',NULL,NULL,NULL FROM talk_times
+            ORDER BY 1,2
             """) { q in
             var result = sqlite3_step(q)
             while result == SQLITE_ROW {

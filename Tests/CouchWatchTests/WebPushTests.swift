@@ -55,7 +55,8 @@ import CouchWatch
         XCTAssertNil(settings.message(for: .entry(.couch), dogName: "Francis"))
         settings.areaIDs.insert(WatchArea.couch.id)
         XCTAssertEqual(settings.message(for: .entry(.couch), dogName: "Francis")?.body, "Francis entered Couch.")
-        for kind in DogSound.Kind.allCases { XCTAssertNotNil(settings.message(for: .sound(kind), dogName: "")) }
+        XCTAssertNil(settings.message(for: .sound(.talk), dogName: ""))
+        for kind in DogSound.Kind.detected { XCTAssertNotNil(settings.message(for: .sound(kind), dogName: "")) }
         settings.whimperingAndHowling = false
         XCTAssertNil(settings.message(for: .sound(.howl), dogName: ""))
         XCTAssertNil(settings.message(for: .sound(.whimper), dogName: ""))

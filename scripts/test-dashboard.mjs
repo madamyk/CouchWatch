@@ -5,10 +5,11 @@ import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
 
 const asset = file => readFileSync(new URL('../Resources/Web/' + file, import.meta.url), 'utf8');
-const startRequests = [];
+const startRequests = [], voiceMessages = [];
 const elements = new Map(), intervals = new Map(), events = {}, calls = [];
 const element = () => ({
   style: {setProperty(key, value) { this[key] = value; }},
+  addEventListener(name, callback) { this[name] = callback; },
   hidden: false, children: [], append(...items) { this.children.push(...items); },
   replaceChildren() { this.children = []; }, setAttribute(key, value) { this[key] = value; }, getAttribute(key) { return this[key]; },
   close() { this.open = false; }, showModal() { this.open = true; }, pause() {}, load() {},
@@ -117,6 +118,12 @@ async function fetch(path, options) {
     state.tracking = value !== 'off';
     if (state.tracking) state.interval = Number(value);
   }
+  if (path === '/talk') {
+    assert.equal(options.headers['X-View'], state.live);
+    assert.equal(options.headers['Content-Type'], 'application/octet-stream');
+    voiceMessages.push(options.body);
+    return new Response(null,{status:204});
+  }
   if (path === '/live') {
     if (state.restartForAudio) {
       assert.equal(options.headers['X-Replace-View'], state.live);
@@ -140,7 +147,7 @@ const location = {hash:'', reload() { reloads++; }}, history = {replaceState(_, 
 }};
 let subscriptions = 0, unsubscriptions = 0, activeSubscription = null, failCheck = false;
 const browser = createContext({
-  localStorage:sessionStorage,
+  localStorage:sessionStorage, setTimeout, clearTimeout,
   location, history, sessionStorage,
   document, window:document, fetch, URL, AbortSignal, atob,
   navigator:{standalone:true, serviceWorker:{
@@ -190,7 +197,7 @@ await events.pageshow();
 assert.equal($('touchIcon').href, state.icon);
 assert.equal($('tabIcon').href, state.icon);
 assert.equal($('observation').textContent, state.observation);
-assert.match($('last').textContent, /^Last dog check /);
+assert.match($('last').textContent, /^Last check /);
 assert.equal($('visitIndicator').className, 'checking');
 assert.equal($('visitIndicator').hidden, false);
 state.visitIndicator = 'confirmed';
@@ -244,6 +251,8 @@ assert.equal($('disarm').textContent, 'End session');
 assert.equal($('pause').hidden, false);
 assert.equal(document.documentElement.style['--accent'], '#FD90BC');
 assert.equal($('trackingRow').hidden, false);
+assert.equal($('trackingRow').open, false);
+$('trackingRow').open = true;
 assert.equal($('tracking').checked, false);
 assert.equal($('intervals').hidden, true);
 $('tracking').checked = true;
@@ -271,10 +280,14 @@ for (const key of ['barks','whimpers']) {
   await $(key).onchange();
   assert.equal(state[key], true);
 }
-assert.equal($('soundStatus').children.length, 4);
-$('soundStatus').children[1].onclick();
+assert.equal($('trackingRow').open, true);
+state.saveSoundClips = true;
 await events.pageshow();
-assert.match($('iconHint').textContent, /Barking/);
+$('soundStatus').onclick();
+await events.pageshow();
+assert.match($('iconHint').textContent, /barking, whimpering and howling/);
+assert.match($('iconHint').textContent, /five seconds/);
+delete state.saveSoundClips;
 assert.equal($('iconHint').hidden, false);
 state.microphoneAuthorized = false;
 for (const key of ['barks','whimpers']) {
@@ -292,6 +305,7 @@ assert.equal($('notice').hidden, false);
 state.watch = '';
 await events.pageshow();
 assert.equal($('trackingRow').hidden, true);
+assert.equal($('trackingRow').open, false);
 state.watch = 'first';
 await events.pageshow();
 assert.equal($('watch').disabled, false);
@@ -300,10 +314,22 @@ await $('watch').onclick();
 await setImmediate();
 assert.ok(calls.includes('/media/new-view/still.jpg'));
 assert.equal($('still').hidden, false);
+assert.match($('playback').textContent, /^Still · /);
+assert.equal($('loading').hidden, false);
 state.ready = state.audio = true;
 await events.pageshow();
 assert.equal($('video').src, '/media/new-view/master.m3u8');
 assert.ok($('video').muted);
+assert.equal($('loading').hidden, true);
+assert.equal($('playback').getAttribute('data-state'), 'live');
+$('video').onwaiting();
+assert.equal($('loading').hidden, false);
+assert.equal($('playback').getAttribute('data-state'), 'busy');
+await events.pageshow();
+assert.equal($('loading').hidden, false, 'A status poll cannot end buffering');
+$('video').onplaying();
+assert.equal($('loading').hidden, true);
+assert.equal($('playback').textContent, 'Live');
 assert.equal($('sound').hidden, false);
 assert.equal($('soundLabel').textContent, 'Unmute');
 assert.equal($('sound').getAttribute('data-action'), 'unmute');
@@ -332,10 +358,119 @@ assert.equal($('sound').getAttribute('data-action'), 'unmute');
 assert.equal($('sound').getAttribute('aria-label'), 'Unmute live audio');
 assert.equal(state.barks, true);
 await $('sound').onclick();
+// Hold, cancel, release, hit the hard limit, and leave the page mid-recording.
+assert.equal($('talkPanel').hidden, false);
+let stops = 0, clockMs = 0, recorder;
+const talk = $('talk');
+const finger = {pointerType:'touch', isPrimary:true, button:0, pointerId:3, clientX:40, clientY:20};
+talk.setPointerCapture = () => {};
+talk.getBoundingClientRect = () => ({top:0, bottom:54, left:0, right:300});
+const stream = {
+  getTracks: () => [{stop() { stops++; }}],
+  getAudioTracks: () => [{}]
+};
+browser.navigator.mediaDevices = {getUserMedia: async () => stream};
+// A touch-down in Safari can open the mic without allowing live playback.
+browser.AudioContext = class { resume() { return new Promise(() => {}); } };
+browser.Blob = Blob;
+browser.performance = {now: () => clockMs};
+document.MediaRecorder = browser.MediaRecorder = class {
+  static isTypeSupported(type) { return type === 'audio/mp4'; }
+  constructor(source, options) {
+    assert.equal(source, stream);
+    assert.equal(options.mimeType, 'audio/mp4');
+    recorder = this;
+  }
+  start() {
+    this.state = 'recording';
+    this.startMs = clockMs;
+    queueMicrotask(() => this.onstart());
+  }
+  stop() {
+    this.state = 'inactive';
+    const samples = new Float32Array((clockMs - this.startMs) * 24).fill(this.silent ? 0 : 42 / 32767);
+    queueMicrotask(() => {
+      this.ondataavailable({data:new Blob([samples])});
+      this.onstop();
+    });
+  }
+};
+document.OfflineAudioContext = browser.OfflineAudioContext = class {
+  constructor(channels, length, rate) { assert.equal(rate, 24000); }
+  async decodeAudioData(data) { return {getChannelData: () => new Float32Array(data)}; }
+};
+const hold = async () => {
+  talk.onpointerdown(finger);
+  await setImmediate();
+  assert.equal($('video').muted, true);
+  assert.equal($('sound').disabled, true);
+};
+const speak = ms => {
+  clockMs += ms;
+  intervals.get(250)();
+};
+const permission = browser.navigator.mediaDevices.getUserMedia;
+browser.navigator.mediaDevices.getUserMedia = async () => { throw {name:'NotAllowedError'}; };
+talk.onpointerdown(finger);
+await setImmediate();
+assert.match($('talkHint').textContent, /Allow microphone access/);
+assert.equal($('video').muted, false);
+assert.equal($('sound').disabled, false);
+browser.navigator.mediaDevices.getUserMedia = permission;
+await hold();
+speak(400);
+talk.onpointermove({...finger, clientY:-10});
+talk.onpointerup(finger);
+assert.equal(voiceMessages.length, 0);
+assert.equal(stops, 1);
+assert.equal($('video').muted, false);
+talk.onpointerdown(finger);
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(stops, 2, 'Late microphone permission must release the stream');
+assert.equal(voiceMessages.length, 0);
+const timers = new Map();
+browser.setTimeout = (fn, delay) => { timers.set(delay, fn); return delay; };
+browser.clearTimeout = id => timers.delete(id);
+await hold();
+speak(500);
+assert.equal($('talkLabel').textContent, 'Recording · 10s');
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(voiceMessages[0].length,24000);
+assert.equal(voiceMessages[0][0],42);
+assert.equal($('video').muted,false);
+assert.equal(talk.disabled,true);
+timers.get(650)();
+await hold();
+speak(10020);
+assert.equal($('talkLabel').textContent, 'Recording · 1s');
+timers.get(10000)();
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(voiceMessages.length,2);
+assert.equal(voiceMessages[1].length,480000);
+timers.get(10150)();
+await hold();
+recorder.silent = true;
+speak(500);
+talk.onpointerup(finger);
+await setImmediate();
+assert.match($('talkHint').textContent,/No audio captured/);
+assert.equal(voiceMessages.length,2);
+assert.equal(talk.disabled,false);
+browser.setTimeout = setTimeout;
+browser.clearTimeout = clearTimeout;
+await hold();
+speak(400);
 await intervals.get(5000)();
 assert.equal(calls.at(-1), '/renew');
 document.hidden = true;
 events.visibilitychange();
+talk.onpointerup(finger);
+assert.equal(stops, 6);
+assert.equal(voiceMessages.length, 2);
+assert.equal($('talkPanel').hidden, true);
 assert.equal($('connection').className, '');
 assert.equal(calls.at(-1), '/end');
 assert.equal($('video').src, undefined);
@@ -374,6 +509,7 @@ const play = $('video').play;
 $('video').play = async () => { throw new Error('Playback blocked'); };
 await $('sound').onclick();
 assert.equal($('soundLabel').textContent, 'Tap to play');
+assert.equal($('loading').hidden, true, 'Play and loading overlays never overlap');
 assert.equal($('sound').getAttribute('data-action'), 'play');
 $('video').play = play;
 await $('sound').onclick();
@@ -383,7 +519,7 @@ state.liveSoundOff = true;
 await events.pageshow();
 assert.equal($('video').muted, true);
 assert.equal($('sound').hidden, true);
-assert.match($('mic').textContent, /disabled on Mac/);
+assert.equal(elements.has('mic'), false);
 state.liveSoundOff = false;
 state.restartForAudio = true;
 await events.pageshow();
@@ -401,7 +537,15 @@ state.fallback = true;
 await events.pageshow();
 assert.equal($('sound').hidden, true);
 assert.equal($('video').hidden, true);
+await setImmediate();
+assert.equal($('playback').getAttribute('data-state'), 'still');
+assert.equal($('loading').hidden, true);
+const sessionBeforeClose = state.watch;
 $('end').onclick();
+assert.equal(calls.at(-1), '/end');
+assert.equal(state.watch, sessionBeforeClose);
+assert.equal($('player').hidden, true);
+assert.equal($('watch').hidden, false);
 state.fallback = false;
 console.log('Dashboard pairing, live controls, audio changes, cleanup and reconnect passed.');
 
@@ -529,6 +673,7 @@ state.visits.pop();
 state.sessions.unshift({id:'empty', start:9960, end:9990, areas:[]});
 await events.pageshow();
 assert.equal($('bars').children.length, 0);
+assert.equal($('playhead').style.left, '0%');
 $('sessions').value = 'test';
 $('sessions').onchange();
 assert.equal($('bars').children.length, 1);
@@ -619,6 +764,14 @@ assert.equal($('arm').textContent, 'Start monitoring');
 const beforePicker = calls.length;
 await $('arm').onclick();
 assert.equal($('durationPicker').open, true);
+assert.equal($('fixedDuration')['aria-pressed'], 'true');
+assert.equal($('untilMode')['aria-pressed'], 'false');
+$('untilMode').onclick();
+assert.equal($('fixedDuration')['aria-pressed'], 'false');
+assert.equal($('untilMode')['aria-pressed'], 'true');
+$('fixedDuration').onclick();
+assert.equal($('fixedDuration')['aria-pressed'], 'true');
+assert.equal($('untilMode')['aria-pressed'], 'false');
 assert.equal($('presets').children.length, 9);
 assert.equal($('presets').children[5]['aria-pressed'], 'true');
 $('presets').children[1].onclick();
@@ -664,13 +817,14 @@ assert.equal($('extend').hidden, true);
 assert.equal($('arm').hidden, true);
 assert.equal($('watch').hidden, false);
 assert.equal($('soundStatus').hidden, false);
-assert.equal($('soundStatus').children[0]['aria-label'], 'Listening');
+assert.equal($('soundStatus')['aria-label'], 'Listening');
 assert.equal($('pause').hidden, false);
 await $('pause').onclick();
 assert.equal($('pause').hidden, true);
 assert.equal($('arm').textContent, 'Resume monitoring');
 assert.equal($('observation').textContent, 'Paused');
-assert.equal($('soundStatus').children[0]['aria-label'], 'Mic off');
+assert.equal($('soundStatus').hidden, true);
+assert.match($('last').textContent, /microphone off/);
 await $('arm').onclick();
 Object.assign(state, {standby:null, startingWatch:false, watch:'resumed', remoteWatch:true, soundListening:true, paused:false});
 state.sessions = [{id:'from-phone', active:true, pauses:[[9912,9918]], start:9900, end:10000, areas:[], sounds:[{time:9940,label:'Barking',photo:'bark-id',captured:9941,clip:'bark-clip'},{time:9960,label:'Whimpering'},{time:9990,label:'Howling',clip:'howl-clip'}]}];
@@ -683,12 +837,35 @@ $('slider').value = '15';
 $('slider').oninput();
 assert.equal($('slider').max, '94');
 assert.match($('change').textContent, /03:45:21 · No recorded visit/);
+const tracks = $('tracks');
+tracks.getBoundingClientRect = () => ({left:10, width:320});
+const pointer = {pointerId:1, button:0, isPrimary:true, clientX:10,
+  target:{closest() { return this; }, setPointerCapture(id) { assert.equal(id, 1); }}};
+tracks.onpointerdown(pointer);
+tracks.onpointerup(pointer);
+assert.equal($('slider').value, '15'); // A marker tap is handled by its click.
+tracks.onpointerdown(pointer);
+tracks.onpointermove({...pointer,clientX:170});
+assert.equal($('playhead').style.left, '50%');
+assert.equal($('slider').value, '47');
+assert.match($('change').textContent, /03:45:53/);
+assert.equal($('midpoint').textContent, '03:45:53');
+tracks.onpointerup({...pointer,clientX:390});
+assert.equal($('playhead').style.left, '100%');
+let suppressed = false;
+tracks.click({detail:1, stopPropagation() { suppressed = true; }});
+assert.equal(suppressed, true);
+tracks.onpointerdown(pointer);
+tracks.onpointercancel(pointer);
+tracks.onpointermove({...pointer, clientX:170});
+assert.equal($('slider').value, '94');
 const track = $('soundTrack');
 assert.equal(track.hidden, false);
 assert.deepEqual(track.children.map(b => b.className), ['bark','whimper','howl']);
 assert.equal(track.children[0].style.left, (320 * 34 / 94) + 'px');
 track.children[1].onclick();
 assert.equal($('slider').value, '54');
+assert.equal($('playhead').style.left, (5400 / 94) + '%');
 assert.match($('change').textContent, /Whimpering/);
 assert.equal(track.children[1]['aria-pressed'], 'true');
 assert.equal($('visits').children.length, 0);
@@ -745,6 +922,14 @@ assert.equal($('slider').max, '94');
 track.clientWidth = 1100;
 events.resize();
 assert.equal(track.children.length, 4);
+current.sounds.unshift({time:9905,label:'You spoke',talk:true});
+await events.pageshow();
+assert.equal(track.children[0].className, 'mic');
+track.children[0].onclick();
+assert.equal($('slider').value, '5');
+assert.match($('change').textContent, /You spoke/);
+assert.equal($('clip').hidden,true);
+assert.equal($('snapshot').hidden,true);
 state.sessions[0].active = false;
 await events.pageshow();
 assert.equal($('sessions').children[0].textContent,'Latest session');
@@ -895,3 +1080,5 @@ assert.equal(reloads, 1);
 assert.match($('notice').textContent, /Reload this page/);
 assert.equal($('arm').hidden, false);
 console.log('An outdated dashboard refreshes once and keeps pairing.');
+
+console.log('Native voice recording, offline decoding, silence rejection and hold limits passed.');

@@ -198,7 +198,7 @@ struct PhoneSetup: View {
             options
             Spacer()
             if remote.live != nil {
-                Button("End live check") { remote.endLive() }
+                Button("Close live preview") { remote.endLive() }
             }
             if status.showDone {
                 Button { dismiss() } label: {

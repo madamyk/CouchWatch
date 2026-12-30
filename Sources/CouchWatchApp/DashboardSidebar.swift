@@ -162,7 +162,7 @@ struct DashboardPanel<Controls: View>: View {
                         if stat.fraction != nil { Text(stat.percent).fontWeight(.semibold).frame(minWidth: 42, alignment: .trailing) }
                     }.monospacedDigit().padding(.vertical, 5)
                 }
-                ForEach(DogSound.Kind.allCases, id: \.self) { kind in
+                ForEach(DogSound.Kind.detected, id: \.self) { kind in
                     let events = current.sounds.filter { $0.kind == kind }
                     if let last = events.last {
                         HStack {

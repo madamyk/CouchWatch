@@ -58,11 +58,11 @@ function notice(message = '') {
   $('notice').textContent = message;
   $('notice').hidden = !message;
 }
-async function request(path, headers, keepalive = false) {
+async function request(path, headers, keepalive = false, body) {
   const options = {cache:'no-store', credentials:'same-origin', signal:AbortSignal.timeout(6000)};
   if (path === '/status' && dashboardVersion) options.headers = {'X-Dashboard-Version':dashboardVersion};
   if (headers) Object.assign(options, {
-    method:'POST', headers:{'X-CSRF':status?.csrf || '', 'X-Watch':status?.watch || '', ...headers}, keepalive
+    method:'POST', headers:{'X-CSRF':status?.csrf || '', 'X-Watch':status?.watch || '', ...headers}, keepalive, body
   });
   const result = await fetch(path, options);
   if (!result.ok) throw result.status;
@@ -242,34 +242,23 @@ function explain(button, label, description) {
   };
 }
 function soundStatus(data) {
-  const panel = $('soundStatus');
-  panel.hidden = !data.soundEnabled || !(data.watch || data.standby);
-  const label = !data.watch ? 'Mic off' : data.soundListening ? 'Listening' : data.soundIssue ? 'Mic unavailable' : 'Starting…';
+  const button = $('soundStatus');
+  button.hidden = !data.soundEnabled || !data.watch;
+  const label = data.soundIssue ? 'Mic unavailable' : data.soundListening ? 'Listening' : 'Starting…';
   // Keep the focused button and any open explanation across status refreshes.
-  const key = JSON.stringify([panel.hidden, label, data.soundIssue, data.barks, data.whimpers, data.saveSoundClips]);
-  if (panel.badgeKey === key) return;
-  panel.badgeKey = key;
-  if (openHint && openHint !== $('visitIndicator')) hideHint();
-  panel.replaceChildren();
-  if (panel.hidden) return;
-  const badge = (symbol, text, name, description) => {
-    const item = document.createElement('button');
-    item.append(indicatorIcon(symbol));
-    if (text) item.append(text);
-    explain(item, name, description);
-    panel.append(item);
-  };
-  badge(data.soundIssue ? 'unavailable' : 'mic', label, label,
-    !data.watch ? 'The microphone is off until monitoring starts.' :
-    data.soundIssue ? 'Sound detection is unavailable. Check microphone access on your Mac.' :
-    data.soundListening ? 'Your Mac is listening for dog sounds. If live audio is available, tap Unmute while watching live.' :
+  const key = JSON.stringify([button.hidden, label, data.barks, data.whimpers, data.saveSoundClips]);
+  if (button.badgeKey === key) return;
+  button.badgeKey = key;
+  if (openHint === button) hideHint();
+  if (button.hidden) return;
+  button.replaceChildren();
+  button.append(indicatorIcon(data.soundIssue ? 'unavailable' : 'mic'), label);
+  const sounds = data.barks && data.whimpers ? 'barking, whimpering and howling' :
+    data.barks ? 'barking' : data.whimpers ? 'whimpering and howling' : 'dog sounds';
+  const clips = data.saveSoundClips ? ' Your Mac saves up to five seconds of audio per episode.' : '';
+  explain(button, label, data.soundIssue ? 'Sound detection is unavailable. Check microphone access on your Mac.' :
+    data.soundListening ? 'Your Mac is listening for ' + sounds + '.' + clips :
     'The microphone is starting on your Mac.');
-  if (data.barks) badge('bark', '', 'Barking', 'Barking detection is enabled.');
-  if (data.whimpers) {
-    badge('whimper', '', 'Whimpering', 'Whimpering detection is enabled.');
-    badge('howl', '', 'Howling', 'Howling detection is enabled.');
-  }
-  if (data.saveSoundClips && !data.soundIssue) badge('clip', '5s', 'Saved clips', 'Your Mac saves up to five seconds of audio per episode.');
 }
 const getStatus = () => status;
 const activity = createActivity({$, time, rangeTime, duration, indicatorIcon, notice, getStatus});
@@ -282,7 +271,10 @@ const player = createPlayer({
 
 function show(data) {
   if (status?.savePending && !data.savePending) notice();
-  if (status?.watch !== data.watch) hideHint();
+  if (status?.watch !== data.watch) {
+    hideHint();
+    $('trackingRow').open = false;
+  }
   if (data.icon && data.icon !== status?.icon) {
     for (const id of ['touchIcon', 'tabIcon']) {
       const link = $(id);
@@ -327,7 +319,7 @@ function show(data) {
     icon.append(indicatorIcon(state));
   }
   $('last').textContent = data.savePending ? 'Choose Retry save on your Mac before quitting.' :
-    data.lastDetection ? 'Last dog check ' + minutesOnly(data.lastDetection) + ' · Warsaw' :
+    data.lastDetection ? 'Last check ' + minutesOnly(data.lastDetection) + ' · Warsaw' :
     data.last ? 'Last frame ' + minutesOnly(data.last) + ' · Warsaw' : 'Set up standby on your Mac to start from this iPhone.';
   $('controls').hidden = !data.watch && (!data.paused || data.startingWatch);
   $('extend').disabled = !data.canExtend;

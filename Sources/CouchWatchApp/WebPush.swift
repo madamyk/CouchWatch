@@ -16,7 +16,7 @@ struct AlertPreferences: Codable, Equatable {
         let name = dogName.trimmingCharacters(in: .whitespacesAndNewlines)
         switch event {
         case .sound(let kind):
-            guard kind == .bark ? barking : whimperingAndHowling else { return nil }
+            guard kind != .talk, kind == .bark ? barking : whimperingAndHowling else { return nil }
             return (kind.rawValue, name.isEmpty ? "\(kind.title) detected" : "\(name) may be \(kind.title.lowercased()).")
         case .entry(let area):
             guard areaIDs.contains(area.id) else { return nil }

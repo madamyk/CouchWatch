@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/style.css">
   <script defer src="/activity.js"></script>
   <script defer src="/alerts.js"></script>
+  <script defer src="/talk.js"></script>
   <script defer src="/player.js"></script>
   <script defer src="/app.js"></script>
 </head>
@@ -87,8 +88,10 @@
         <h2 id="observation"></h2>
         <button type="button" id="visitIndicator" hidden></button>
       </div>
-      <p id="last"></p>
-      <div id="soundStatus" hidden></div>
+      <div class="monitorMeta">
+        <p id="last"></p>
+        <button id="soundStatus" hidden></button>
+      </div>
       <p class="hint" id="iconHint" role="status" hidden></p>
       <button class="primary" id="arm" hidden>Start monitoring</button>
       <button class="primary" id="watch">Watch live</button>
@@ -96,9 +99,13 @@
         <div class="screen">
           <img id="still" alt="Latest camera still" hidden>
           <video id="video" muted playsinline disablepictureinpicture hidden></video>
-        </div>
-        <p id="playback" role="status">Starting…</p>
-        <div class="row">
+          <span id="playback" role="status" aria-atomic="true"></span>
+          <span id="loading" aria-hidden="true" hidden></span>
+          <button id="end" type="button" aria-label="Close live preview" title="Close live preview">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18"/>
+            </svg>
+          </button>
           <button id="sound" type="button" hidden>
             <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
               <path class="speaker" d="M2 9.5A1.5 1.5 0 0 1 3.5 8H7l5-4.1c.8-.65 2-.08 2 .96v14.28c0 1.04-1.2 1.61-2 .96L7 16H3.5A1.5 1.5 0 0 1 2 14.5Z"/>
@@ -110,16 +117,30 @@
             </svg>
             <span id="soundLabel">Unmute</span>
           </button>
-          <button class="end" id="end">End live</button>
         </div>
-        <p id="mic"></p>
+        <div id="talkPanel" hidden>
+          <button type="button" class="primary" id="talk" aria-describedby="talkHint">
+            <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <rect x="9" y="2" width="6" height="13" rx="3" fill="currentColor" stroke="none"/>
+              <path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3"/>
+            </svg>
+            <span id="talkLabel">Hold to talk</span>
+          </button>
+          <p id="talkHint" role="status"></p>
+        </div>
       </div>
       <div class="row" id="controls">
         <button id="extend">+30 min</button>
         <button id="pause" hidden><svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><rect x="3" y="2" width="4" height="12" rx="1"/><rect x="9" y="2" width="4" height="12" rx="1"/></svg> Pause</button>
         <button id="disarm">End session</button>
       </div>
-      <div id="trackingRow" hidden>
+      <details id="trackingRow" hidden>
+        <summary>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" aria-hidden="true">
+            <path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>
+          </svg>
+          Monitoring settings
+        </summary>
         <label class="setting">
           <span>Track visits<small id="trackingNote">Check interval</small></span>
           <input type="checkbox" role="switch" id="tracking" aria-label="Track visits">
@@ -131,17 +152,20 @@
           <label class="setting"><span id="whimperIcon"></span>Whimpering &amp; howling<input type="checkbox" role="switch" id="whimpers"></label>
         </div>
         <p class="hint" id="permissionHint" hidden>Allow microphone access in CouchWatch on your Mac to enable sound detection.</p>
-      </div>
+      </details>
     </section>
     <div class="title"><h3>Activity</h3><select id="sessions" aria-label="Session"></select></div>
     <section id="timeline" hidden>
       <p class="hint" id="sessionTime"></p>
       <div id="totals"></div>
-      <svg id="bars" viewBox="0 0 360 44" preserveAspectRatio="none" role="group" aria-label="Visits by time"></svg>
-      <div id="soundTrack" role="group" aria-label="Sounds by time" hidden></div>
-      <div class="axis"><span id="from"></span><span id="through"></span></div>
-      <div id="scrub" hidden>
+      <div id="tracks">
         <input id="slider" type="range" min="0" max="0" value="0" step="any" aria-label="Session time">
+        <svg id="bars" viewBox="0 0 360 44" preserveAspectRatio="none" role="group" aria-label="Visits by time"></svg>
+        <div id="soundTrack" role="group" aria-label="Sounds by time" hidden></div>
+        <div id="playhead" aria-hidden="true"></div>
+        <div class="axis"><span id="from"></span><span id="midpoint"></span><span id="through"></span></div>
+      </div>
+      <div id="scrub" hidden>
         <p id="change" aria-live="polite"></p>
         <audio id="clip" controls preload="none" hidden aria-label="Sound clip"></audio>
         <img id="snapshot" alt="Visit entry photo" hidden>
@@ -155,7 +179,7 @@
     <footer id="version"></footer>
   </div>
   <dialog id="durationPicker" aria-labelledby="durationTitle">
-    <h3 id="durationTitle">Session duration</h3>
+    <h3 id="durationTitle" tabindex="-1" autofocus>Session duration</h3>
     <div class="row" id="durationMode">
       <button id="fixedDuration">Duration</button>
       <button id="untilMode">Until…</button>

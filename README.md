@@ -84,7 +84,7 @@ For manual setup, check `tailscale serve status` first and use the command shown
 
 The **Camera** sidebar and the **Activity** and **Settings** headers share the same session controls. **Pause** turns off the camera, microphone and live stream. **Resume** continues the session with its original deadline. **End session** finishes it. You can also use the paw menu or your paired iPhone. You can always pause and resume on the Mac without a paired phone.
 
-On the Mac, open **Settings → Monitoring** to adjust detection during a session. This panel and the iPhone dashboard show **Track visits**, a check interval picker, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses. Standby carries them into the next session without changing Mac defaults. Tap a status icon or sound badge at the top of the dashboard for an explanation.
+On the Mac, open **Settings → Monitoring** to adjust detection during a session. On the iPhone, expand **Monitoring settings** below the session controls. Both panels show **Track visits**, a check interval picker, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses. Standby carries them into the next session without changing Mac defaults. Tap the status icon or **Listening** at the top of the dashboard for details.
 
 ### Ending a session
 
@@ -109,7 +109,8 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | Action | What happens |
 | --- | --- |
 | Start monitoring / Start camera | Choose a duration or end time, then tap **Start** to use the saved areas. |
-| Watch live / End live | Opens or closes a stream. Ending live playback leaves monitoring running. |
+| Watch live / Close live preview | Tap the × in the upper-right corner of the video to close it. Monitoring continues. |
+| Hold to talk | During a live check, record a voice message for your dog and release to play it on the Mac. |
 | Pause | Closes the stream, camera and microphone while keeping the session open until its deadline. |
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
 | End session | Saves an active or paused session and returns to standby. |
@@ -117,15 +118,23 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | Sound detection | Change barking and whimpering/howling independently. Enabling either requires existing Mac microphone permission. The phone cannot grant permission or prompt the Mac. |
 | +30 min | Extends a locally started watch within the six-hour limit. |
 
-Closing Safari leaves a watch running. To stop the camera, use **Pause** or end the session. Every live check starts muted. Tap **Unmute** to hear the room and **Mute** to silence playback. Muting affects only playback on the iPhone. Audio still travels with the live stream when enabled.
+Closing Safari leaves a watch running. To stop the camera, use **Pause** or end the session. Every live preview starts muted. Tap the speaker in the lower-right corner of the video to hear the room or mute it again. The speaker appears when the stream includes audio. Muting affects only playback on the iPhone. Audio still travels with the live stream when enabled.
 
 On the Mac, **iPhone → Options → Sound for live checks** defaults to **With sound detection**, which shares the microphone while either dog sound detector is listening. Choose **Off** to keep detection local during live checks or **Every live check** to include audio even with detection off. CouchWatch preserves any previous explicit On or Off choice. Saving short sound clips is a separate setting.
+
+### Talk to Your Dog
+
+Choose **Watch live** on the paired iPhone. Press **Hold to talk** below the video and allow Safari to use the microphone. If the permission prompt interrupts the first hold, press again. Wait for **Recording**, speak, then release to send. Slide off the button to cancel. Messages send automatically at 10 seconds. Keep the live check open until playback finishes. Closing the live preview stops playback.
+
+Before leaving, check the Mac’s selected sound output and volume. Disconnect headphones if you want to use the built-in speakers. The Mac can be locked with the display off as long as it stays awake. Talking works even with live room sound and dog sound detection turned off.
+
+CouchWatch mutes the iPhone’s room audio while recording. During playback and for a short time afterward, the Mac feeds silence to live audio, dog sound detection and saved clips. Dog sounds during that time can be missed. Voice messages travel over the paired HTTPS connection and stay in memory only. A microphone marker in **Activity → Sounds** shows when playback started on the Mac. Select it to see **You spoke** and the timestamp. Only the timestamp is saved with the session.
 
 ## Review a session
 
 ![Activity showing visits, a pause, sounds and entry and exit photos](docs/images/activity.png)
 
-Open **Activity** on the Mac or phone. The picker shows **Current session** while running or paused and **Latest session** after the watch ends. The timeline freezes during a pause. When monitoring resumes, a pause icon marks the break and the clock labels skip ahead. Both tracks and the percentages use active monitoring time. Only categories with at least one second of activity appear in the summary. The scheduled end time stays the same.
+Open **Activity** on the Mac or phone. The picker shows **Current session** while running or paused and **Latest session** after the watch ends. On the iPhone, drag across the timeline to review a moment, or tap a visit to open its entry photo. The timeline freezes during a pause. When monitoring resumes, a pause icon marks the break and the clock labels skip ahead. Both tracks and the percentages use active monitoring time. Only categories with at least one second of activity appear in the summary. The scheduled end time stays the same.
 
 - A direct move connects two areas. A walking dog marks a gap between visits. **Other place** means a dog was visible outside the marked areas. **Not detected** includes inconclusive checks and time with tracking off.
 - Apple Vision checks individual frames and tries closer views when recognition is uncertain. A visit starts after two consecutive checks recognize a dog with at least 55% confidence and at least half its box inside the area. Time counts from the first of those checks. If your dog is already curled up and unrecognizable when monitoring starts, that earlier time stays **Not detected**.
@@ -174,7 +183,7 @@ In a debug build choose **Developer → Preview iPhone Dashboard** (⌥⌘P) for
 - `Sources/CouchWatch` contains visit tracking, session history and timeline calculations.
 - In `Sources/CouchWatchApp`, `Monitor` coordinates a watch. `SessionAudio` handles sound episodes, `AreaLayoutStore` saves camera layouts and `VisitObservation` turns detection results into Mac and iPhone status updates.
 - `Remote` manages the connection, pairing and live stream. `DashboardActions` handles authenticated commands, `DashboardContent` produces status and media responses, and `DashboardAssets` serves the same web files in the app and developer preview.
-- In `Resources/Web`, `app.js` connects the dashboard to the Mac. `activity.js`, `player.js` and `alerts.js` manage history, playback and notifications. When adding a dashboard script, include it in `index.html`, `DashboardAssets.scripts` and `scripts/build-app`.
+- In `Resources/Web`, `app.js` connects the dashboard to the Mac. `activity.js`, `player.js` and `alerts.js` manage history, playback and notifications. `talk.js` uses MediaRecorder for short voice messages and decodes them offline on release. When adding a dashboard script, include it in `index.html`, `DashboardAssets.scripts` and `scripts/build-app`.
 
 ### Package a release
 

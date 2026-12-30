@@ -3,6 +3,19 @@
 function createPlayer({$, time, request, refresh, getStatus, notice, invalidate, isCurrent}) {
   const video = $('video');
   let view, starting = false;
+  const talk = createTalk({$, request, getView:() => view, soundButton});
+
+  function playback() {
+    const status = $('playback');
+    const live = view?.playing && !view.buffering && !view.needsPlay;
+    const still = !live && view?.stillTime;
+    const waiting = !live && !view?.needsPlay && !(still && view.fallback);
+    $('loading').hidden = !waiting;
+    status.setAttribute('data-state', live ? 'live' : still ? 'still' : 'busy');
+    const text = live ? 'Live' : still ? 'Still · ' + still :
+      view?.needsPlay ? 'Playback paused' : view?.buffering ? 'Buffering…' : 'Loading preview…';
+    if (status.textContent !== text) status.textContent = text;
+  }
 
   function release(id) {
     return request('/end', {'X-View':id}, true).catch(() => {});
@@ -12,6 +25,8 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     invalidate();
     starting = false;
     view = null;
+    talk.reset();
+    $('talkPanel').hidden = true;
     if (old) {
       clearInterval(old.heartbeat);
       if (send) release(old.id);
@@ -21,6 +36,7 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
       video.muted = true;
       $('still').removeAttribute('src');
     }
+    $('loading').hidden = true;
     $('player').hidden = video.hidden = $('still').hidden = $('sound').hidden = true;
     $('watch').hidden = !getStatus()?.watch;
   }
@@ -37,10 +53,11 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
       image.onload = image.onerror = () => URL.revokeObjectURL(url);
       image.src = url;
       image.hidden = false;
-      $('playback').textContent = 'Still at ' + time(Number(response.headers.get('X-Captured'))) +
-        (active.fallback ? ' · Video unavailable' : ' · Starting video…');
+      active.stillTime = time(Number(response.headers.get('X-Captured')));
+      playback();
     } catch {
-      if (active === view && !active.playing) $('playback').textContent = 'Waiting for a fresh frame…';
+      // Keep the last timestamp visible until a fresh frame arrives.
+      if (active === view && !active.playing && !active.stillTime) playback();
     } finally { active.loading = false; }
   }
   $('watch').onclick = () => start();
@@ -51,12 +68,13 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     starting = true;
     $('watch').hidden = true;
     $('player').hidden = false;
-    $('playback').textContent = 'Requesting live view…';
-    $('mic').textContent = '';
+    playback();
     try {
       const {id} = await (await request('/live', replacing ? {'X-Replace-View':replacing} : {})).json();
       if (!isCurrent(token) || document.hidden) { release(id); return; }
       const active = view = {id, base:'/media/' + id + '/', playing:false};
+      talk.reset();
+      $('talkPanel').hidden = false;
       active.heartbeat = setInterval(async () => {
         if (active !== view || document.hidden) return;
         try { await request('/renew', {'X-View':id}); }
@@ -70,12 +88,15 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     }
   }
   function soundButton(active, needsPlay = false) {
+    active.needsPlay = needsPlay;
     const button = $('sound');
     const label = needsPlay ? 'Tap to play' : video.muted ? 'Unmute' : 'Mute';
     button.hidden = !needsPlay && !active.audio;
     button.setAttribute('data-action', needsPlay ? 'play' : video.muted ? 'unmute' : 'mute');
     button.setAttribute('aria-label', needsPlay ? label : label + ' live audio');
+    button.setAttribute('title', label);
     $('soundLabel').textContent = label;
+    playback();
   }
   function updatePlayer(data) {
     const active = view;
@@ -84,16 +105,13 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
       start(active.id);
       return;
     }
+    if (active.fallback && !data.fallback) active.loaded = false;
     active.fallback = data.fallback;
-    $('mic').textContent = data.fallback ? 'Stills only · Live audio unavailable' :
-      data.audio && !active.videoOnly ? 'Room audio included · Muting only silences this iPhone.' :
-      data.liveSoundOff ? 'Live audio disabled on Mac · iPhone → Options → Sound for live checks' :
-      data.soundListening || active.videoOnly ? 'Live audio unavailable · Video only' :
-      'Video only · Turn on dog sound detection to hear the room.';
     if (data.fallback) {
       if (active.loaded) { video.muted = true; video.pause(); video.hidden = true; }
-      active.playing = false;
+      active.playing = active.needsPlay = active.buffering = false;
       $('sound').hidden = true;
+      playback();
       still(active);
       return;
     }
@@ -105,7 +123,7 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
   function load(active, audio) {
     active.loaded = true;
     active.audio = audio;
-    active.playing = false;
+    active.playing = active.buffering = false;
     video.hidden = false;
     video.muted = true;
     video.src = active.base + (active.videoOnly ? 'video/index.m3u8' : 'master.m3u8');
@@ -119,16 +137,19 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     if (!view || view.fallback) return;
     view.playing = true;
     $('still').hidden = true;
-    $('playback').textContent = 'Live · A few seconds behind';
+    view.buffering = false;
+    view.stillTime = null;
+    playback();
   };
   video.onwaiting = () => {
-    if (view && !view.fallback) $('playback').textContent = 'Buffering…';
+    if (!view || view.fallback) return;
+    view.buffering = true;
+    playback();
   };
   video.onerror = () => {
     if (!view || view.fallback) return;
     if (view.audio) {
       view.videoOnly = true;
-      $('mic').textContent = 'Live audio unavailable · Video only';
       load(view, false);
       return;
     }

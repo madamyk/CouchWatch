@@ -8,12 +8,13 @@ extension DogSound.Kind {
         case .bark: "waveform"
         case .whimper: "wave.3.right"
         case .howl: "moon.stars.fill"
+        case .talk: "mic.fill"
         }
     }
 
     func tint(_ palette: DogPalette) -> Color {
         switch self {
-        case .bark: palette.accent
+        case .bark, .talk: palette.accent
         case .whimper: Accent(palette.dark ? 0x78DBEC : 0x08798D).color
         case .howl: Accent(palette.dark ? 0xBDAAFF : 0x7044C8).color
         }
@@ -62,13 +63,14 @@ struct SoundBadge: View {
     @Environment(\.dogPalette) private var palette
     var body: some View {
         let first = marker.sounds[marker.sounds.startIndex].kind
-        let tint = marker.sounds.allSatisfy { $0.kind == first } ? first.tint(palette) : palette.accent
+        let kind: DogSound.Kind = marker.sounds.contains { $0.kind == .talk } ? .talk : first
+        let tint = marker.sounds.allSatisfy { $0.kind == kind } ? kind.tint(palette) : palette.accent
         ZStack {
             let shape = RoundedRectangle(cornerRadius: 12, style: .circular)
             shape.fill(palette.surface)
             shape.fill(tint.opacity(active ? 0.32 : 0.15))
             shape.strokeBorder(tint.opacity(active ? 1 : 0.42), lineWidth: active ? 1.5 : 1)
-            Image(systemName: first.symbol).font(.system(size: 12, weight: .bold))
+            Image(systemName: kind.symbol).font(.system(size: 12, weight: .bold))
         }
         .foregroundStyle(tint)
         .frame(width: 24, height: 24)

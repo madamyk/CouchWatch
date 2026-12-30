@@ -158,6 +158,17 @@ import CouchWatch
                         saveClips: saveSoundClips)
     }
 
+    func recordTalk(at time: Date) {
+        guard phase == .armed, let id = session?.id, let history else { return }
+        let marker = DogSound(kind: .talk, time: time)
+        do {
+            try history.recordSound(marker, session: id)
+            receiveAudio(.episode(marker), sessionID: id)
+        } catch {
+            diagnostic(.tracking, "Couldn’t save voice message timestamp.")
+        }
+    }
+
     private func receiveAudio(_ change: SessionAudio.Change, sessionID: UUID) {
         switch change {
         case .listening:
@@ -169,8 +180,15 @@ import CouchWatch
             stopDogSoundSource()
             return
         case let .episode(sound):
-            session?.sounds.append(sound)
-            remote.push.notify(.sound(sound.kind), session: sessionID, preferences: alerts, dogName: dogName)
+            // The classifier can deliver an earlier sound after a talk marker.
+            if let index = session?.sounds.firstIndex(where: { $0.time > sound.time }) {
+                session?.sounds.insert(sound, at: index)
+            } else {
+                session?.sounds.append(sound)
+            }
+            if sound.kind != .talk {
+                remote.push.notify(.sound(sound.kind), session: sessionID, preferences: alerts, dogName: dogName)
+            }
         case let .photo(time, photo):
             guard let index = session?.sounds.lastIndex(where: { $0.time == time }) else { return }
             session?.sounds[index].photo = photo
@@ -374,16 +392,16 @@ import CouchWatch
     init(defaults: UserDefaults = .standard, history: History? = nil, camera: CameraSource = Camera(),
          remote: Remote? = nil, requestMicrophone: (() async -> Bool)? = nil,
          loadHistory: (() throws -> History)? = nil,
-         makeDogSoundSource: @escaping () -> DogSoundSource = { DogSoundDetector() }) {
+         makeDogSoundSource: (() -> DogSoundSource)? = nil) {
         self.loadHistory = loadHistory ?? { try history ?? Self.openHistory() }
         keepDisplayAwake = defaults.bool(forKey: "keepDisplayAwake")
-        self.makeDogSoundSource = makeDogSoundSource
         saveSoundClips = defaults.object(forKey: "saveSoundClips") as? Bool ?? true
         detectBarks = defaults.bool(forKey: "detectBarks")
         detectWhimpersAndHowls = defaults.bool(forKey: "detectWhimpersAndHowls")
         let dashboard = remote ?? Remote(pairings: PairingStore(defaults: defaults, storage: PairingKeychain(
             service: (Bundle.main.bundleIdentifier ?? "local.dogcam.CouchWatch") + ".pairing")), defaults: defaults)
         self.remote = dashboard
+        self.makeDogSoundSource = makeDogSoundSource ?? { [gate = dashboard.talk.gate] in DogSoundDetector(playback: gate) }
         self.requestMicrophone = requestMicrophone ?? { await dashboard.allowMicrophone() }
         self.camera = camera
         self.defaults = defaults

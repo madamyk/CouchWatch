@@ -61,7 +61,10 @@ final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate 
     private var disabled = false
     private var videoFailed = false
 
-    init(source: AudioSource = .none) {
+    private let playback: PlaybackGate
+
+    init(source: AudioSource = .none, playback: PlaybackGate = PlaybackGate()) {
+        self.playback = playback
         self.source = source
         audio = source == .none ? nil : StreamWriter(audio: true)
         micActive = source == .detector && audio != nil
@@ -106,7 +109,7 @@ final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate 
                        from connection: AVCaptureConnection) {
         guard lease.valid(), hasSound, let mic = microphone, started, let clock = mic.synchronizationClock else { return }
         lastSound = .now
-        audio?.append(Self.hostSample(sample, clock: clock))
+        if let room = playback.filtered(sample) { audio?.append(Self.hostSample(room, clock: clock)) }
     }
 
     // Copy PCM before the tap returns. Both tracks use the camera's host

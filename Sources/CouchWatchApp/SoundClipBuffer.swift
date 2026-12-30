@@ -95,7 +95,11 @@ final class SoundClipBuffer {
             return source
         }
         guard status != .error, destination.frameLength > 0 else { return nil }
-        let bytes = Int(destination.frameLength) * 2
+        return monoWave(Data(bytes: dst, count: Int(destination.frameLength) * 2), rate: hz)
+    }
+
+    static func monoWave(_ pcm: Data, rate hz: Int) -> Data {
+        let bytes = pcm.count
         var data = Data()
         func word(_ n: Int) {
             var value = UInt32(n).littleEndian
@@ -111,7 +115,7 @@ final class SoundClipBuffer {
         word(0x00100002) // Two bytes per frame, 16 bits per sample
         data.append(contentsOf: "data".utf8)
         word(bytes)
-        data.append(Data(bytes: dst, count: bytes))
+        data.append(pcm)
         return data
     }
 }

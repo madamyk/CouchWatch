@@ -56,6 +56,7 @@ extension Monitor: RemoteWatch {}
     private var assets: DashboardAssets?
     @Published private(set) var dashboardNeedsReload = false
     let push: WebPush
+    let talk: TalkPlayback
     weak var monitor: RemoteWatch?
     private var startController: Monitor? { monitor as? Monitor }
 
@@ -101,9 +102,11 @@ extension Monitor: RemoteWatch {}
          defaults: UserDefaults = .standard,
          locateCLI: @escaping () -> TailscaleCLI? = { TailscaleCLI.installed },
          resourceURL: URL? = Bundle.main.resourceURL,
+         talk: TalkPlayback? = nil,
          makeServer: @escaping ServerFactory = { try LoopbackServer(port: $0, handle: $1) },
          checkAudioAuthorization: @escaping () -> Bool = { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
          makeView: (() -> LiveCapture)? = nil) {
+        self.talk = talk ?? TalkPlayback()
         self.checkAudioAuthorization = checkAudioAuthorization
         self.defaults = defaults
         // Honor explicit choices made with the original on/off switch.
@@ -478,7 +481,7 @@ extension Monitor: RemoteWatch {}
     private func startLive(on monitor: RemoteWatch) -> Response {
         guard monitor.fresh else { return Response(409) }
         endLive()
-        let view = makeView?() ?? LiveCapture(source: audioSource)
+        let view = makeView?() ?? LiveCapture(source: audioSource, playback: talk.gate)
         live = view
         diagnostic(.connection, "Live check requested")
         view.start()
@@ -489,6 +492,7 @@ extension Monitor: RemoteWatch {}
     func endLive() {
         guard let live else { return }
         diagnostic(.connection, "Live check ended")
+        talk.stop()
         live.stop()
         monitor?.stream(to: nil)
         self.live = nil
@@ -541,6 +545,14 @@ extension Monitor: RemoteWatch {}
             switch path {
             case "/push/enable", "/push/check", "/push/disable", "/push/test", "/push/mute":
                 return push.configure(request, session: startController?.currentSessionID)
+            case "/talk":
+                guard monitor.phase == .armed, monitor.fresh,
+                      request.headers["x-watch"] == monitor.watchID else { return Response(409) }
+                guard let live, request.headers["x-view"] == live.lease.id,
+                      live.lease.valid() else { return Response(410) }
+                let response = talk.play(request.body)
+                if response.status == 204 { startController?.recordTalk(at: Date()) }
+                return response
             case "/renew", "/end":
                 guard let live, let id = request.headers["x-view"], live.lease.id == id else { return Response(410) }
                 if path == "/end" { endLive(); return Response(204) }
