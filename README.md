@@ -23,7 +23,7 @@ For a GitHub release, extract the universal ZIP and move **CouchWatch.app** to A
 
 ### Software updates
 
-Install the first Sparkle-enabled release manually. Packaged releases check GitHub for updates about once an hour while running. By default Sparkle downloads signed updates in the background and installs them on quit. Change these options or read release notes in **Settings → General → Software updates**. You can also choose **Check for Updates…** from the app or paw menu. Local builds from `scripts/build-app` omit the update feed to protect development copies.
+Install the first Sparkle-enabled release manually. Packaged releases check GitHub for updates about once a day, even when CouchWatch runs in the background. If a check is overdue, Sparkle checks on the next launch. By default Sparkle downloads signed updates in the background and installs them on quit. Change these options or read release notes in **Settings → General → Software updates**. You can also choose **Check for Updates…** from the app or paw menu. Local builds from `scripts/build-app` omit the update feed to protect development copies.
 
 Downloads can continue while monitoring. CouchWatch blocks update restarts during camera setup, active and paused sessions, and while a final save is pending. If a watch starts while the update window is open, finish the watch and select the update again. A normal quit still ends monitoring. After updating the Mac, refresh the iPhone dashboard to load the new version.
 

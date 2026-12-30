@@ -179,7 +179,7 @@ struct CouchWatchSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Software updates").font(.headline)
                 SettingsGroup {
-                    SettingsToggle(title: "Check automatically", symbol: "arrow.triangle.2.circlepath",
+                    SettingsToggle(title: "Check daily for updates", symbol: "arrow.triangle.2.circlepath",
                                    isOn: Binding(get: { updates.automaticChecks }, set: updates.setAutomaticChecks))
                     Divider().padding(.leading, 28)
                     SettingsToggle(title: "Download and install on quit", symbol: "arrow.down.circle",
