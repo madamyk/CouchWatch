@@ -247,7 +247,7 @@ final class AccessTests: XCTestCase {
         await monitor.arm()
         let session = try XCTUnwrap(monitor.sessions.first?.id)
         XCTAssertTrue(monitor.pause())
-        let deadline = try XCTUnwrap(monitor.standby?.timing.limit?.deadline)
+        let deadline = try XCTUnwrap(monitor.standby?.limit?.deadline)
         XCTAssertTrue(monitor.startFromPhone())
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertNotNil(camera.receive)
@@ -256,7 +256,7 @@ final class AccessTests: XCTestCase {
         XCTAssertNil(camera.receive)
         XCTAssertTrue(monitor.paused)
         XCTAssertNil(monitor.standby?.pairing)
-        XCTAssertEqual(monitor.standby?.timing.limit?.deadline, deadline)
+        XCTAssertEqual(monitor.standby?.limit?.deadline, deadline)
         XCTAssertFalse(monitor.startFromPhone())
         monitor.resumeOnMac()
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
@@ -386,6 +386,7 @@ final class AccessTests: XCTestCase {
         let stopped = Date()
         XCTAssertNil(camera.receive)
         XCTAssertTrue(monitor.hasPendingSave)
+        XCTAssertFalse(monitor.beginUpdateRestart())
         XCTAssertFalse(monitor.canPrepare)
         XCTAssertNil(monitor.standby)
         XCTAssertNotNil(monitor.saveIssue)
@@ -393,6 +394,7 @@ final class AccessTests: XCTestCase {
         try history.updateSession(marker.id, action: .delete)
         monitor.retrySessionSave()
         XCTAssertNil(monitor.saveIssue)
+        XCTAssertTrue(monitor.canRestartForUpdate)
         XCTAssertTrue(monitor.canPrepare)
         XCTAssertLessThanOrEqual(try XCTUnwrap(history.sessions().first?.end), stopped)
         XCTAssertNil(monitor.standby)
@@ -427,7 +429,7 @@ final class AccessTests: XCTestCase {
         let original = try XCTUnwrap(monitor.sessions.first?.id)
         monitor.setSessionTracking(.ten)
         XCTAssertTrue(monitor.setSessionSound(.detectBarks, enabled: true))
-        XCTAssertEqual(try status()["nextSessionSeconds"] as? Int, 900)
+        XCTAssertNil(try status()["nextSessionSeconds"])
         XCTAssertEqual(post("/return-to-standby"), 401)
         headers["X-CSRF"] = try XCTUnwrap(remote.access?.csrf)
         headers["X-Minutes"] = "360"
@@ -444,13 +446,20 @@ final class AccessTests: XCTestCase {
         XCTAssertFalse(monitor.paused)
         let first = try XCTUnwrap(status()["standby"] as? String)
         headers["X-Standby"] = first
+        headers["X-Minutes"] = "30"
+        XCTAssertTrue(monitor.beginUpdateRestart())
+        XCTAssertFalse(monitor.startFromPhone(.minutes(30)))
+        monitor.cancelUpdateRestart()
         XCTAssertEqual(post("/standby/start"), 204)
+        XCTAssertFalse(monitor.beginUpdateRestart())
+        headers["X-Minutes"] = nil
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
         await camera.send(image, detection: camera.id)
         XCTAssertEqual(monitor.sessions.count, 2)
         XCTAssertNotEqual(monitor.sessions.first?.id, original)
         XCTAssertEqual(monitor.areas.first?.name, "Sofa")
-        XCTAssertEqual(monitor.countdown, 900)
+        XCTAssertEqual(monitor.countdown, 1800)
+        XCTAssertEqual(monitor.minutes, 15)
         XCTAssertEqual(monitor.detectionInterval, .ten)
         XCTAssertTrue(monitor.detectBarks)
         XCTAssertEqual(post("/return-to-standby"), 409)
@@ -461,35 +470,38 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(post("/standby/new"), 204)
         XCTAssertEqual(post("/standby/start"), 409)
         XCTAssertNotEqual(monitor.standby?.token, paused)
-        XCTAssertEqual(try status()["sessionSeconds"] as? Int, 900)
+        XCTAssertEqual(try status()["defaultMinutes"] as? Int, 15)
         XCTAssertTrue(monitor.sessions.allSatisfy { $0.end != nil })
         monitor.stop()
         XCTAssertFalse(monitor.detectBarks)
         XCTAssertFalse(monitor.startFromPhone())
 
         try await camera.preparePreview(monitor)
-        monitor.stopAt = Date().addingTimeInterval(300)
-        await monitor.arm()
-        let deadline = try XCTUnwrap(status()["nextSessionUntil"] as? Double)
+        await monitor.arm(.until(Date().addingTimeInterval(300)))
+        let deadline = try XCTUnwrap(status()["until"] as? Double)
         XCTAssertTrue(monitor.pause())
-        XCTAssertTrue(monitor.endAndReturnToStandby())
         XCTAssertEqual(try XCTUnwrap(status()["standbyUntil"] as? Double), deadline, accuracy: 1.1)
+        XCTAssertTrue(monitor.endAndReturnToStandby())
+        XCTAssertNil(try status()["standbyUntil"])
+        XCTAssertNil(try status()["nextSessionUntil"])
+        headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
+        let until = (Int(Date().timeIntervalSince1970) / 60 + 10) * 60
+        for invalid in [until - 900, until + 21600, until + 1] {
+            headers["X-Until"] = String(invalid)
+            XCTAssertEqual(post("/standby/start"), 409)
+        }
+        headers["X-Until"] = String(until)
+        headers["X-Minutes"] = "30"
+        XCTAssertEqual(post("/standby/start"), 409)
+        headers["X-Minutes"] = nil
+        XCTAssertEqual(post("/standby/start"), 204)
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertEqual(try XCTUnwrap(status()["until"] as? Double), Double(until), accuracy: 1.1)
+        XCTAssertTrue(monitor.endAndReturnToStandby())
+        XCTAssertNil(try status()["standbyUntil"])
         remote.disable()
         XCTAssertNil(monitor.standby)
-    }
-
-    func testStandbyWaitDoesNotConsumeSessionDuration() {
-        let now = ContinuousClock.now
-        let later = now + .seconds(86_400)
-        let timing = Monitor.Standby.Timing.duration(minutes: 180)
-        XCTAssertNil(timing.limit)
-        let running = timing.sessionTimer(at: later)
-        XCTAssertEqual(running.remaining(at: later), 10_800)
-        let paused = Monitor.Standby.Timing.deadline(running)
-        let resume = later + .seconds(600)
-        XCTAssertEqual(paused.sessionTimer(at: resume).remaining(at: resume), 10_200)
-        let absolute = Monitor.Standby.Timing.deadline(WatchTimer(minutes: 180, now: now))
-        XCTAssertEqual(absolute.sessionTimer(at: later).remaining(at: later), 0)
     }
 
     @MainActor func testDeadlineExpiresBeforeRemoteCameraDeliversFirstFrame() async throws {
@@ -505,18 +517,18 @@ final class AccessTests: XCTestCase {
         defer { monitor.stop() }
         try await camera.preparePreview(monitor)
         let image = try XCTUnwrap(monitor.image)
-        monitor.stopAt = Date().addingTimeInterval(0.3)
         await monitor.enableStandby()
-        XCTAssertTrue(monitor.startFromPhone())
+        XCTAssertTrue(monitor.startFromPhone(.until(Date().addingTimeInterval(0.3))))
         try await Task.sleep(for: .milliseconds(350))
         await camera.send(image, detection: camera.id)
         monitor.tick()
         XCTAssertTrue(monitor.sessions.isEmpty)
-        XCTAssertNil(monitor.standby)
+        XCTAssertNotNil(monitor.standby)
+        XCTAssertNil(monitor.standby?.limit)
         XCTAssertNil(camera.receive)
     }
 
-    @MainActor func testOneTapStandbyRequiresMacGrantAndFreshFrame() async throws {
+    @MainActor func testStandbyRequiresMacGrantAndFreshFrame() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -571,7 +583,7 @@ final class AccessTests: XCTestCase {
         XCTAssertNil(remote.live)
         monitor.tick()
         XCTAssertEqual(monitor.countdown, 0)
-        XCTAssertEqual(try status()["sessionSeconds"] as? Int, 900)
+        XCTAssertEqual(try status()["defaultMinutes"] as? Int, 15)
         XCTAssertNil(try status()["standbyUntil"])
         let token = try XCTUnwrap(status()["standby"] as? String)
         headers["X-Standby"] = "stale"
@@ -584,11 +596,15 @@ final class AccessTests: XCTestCase {
         headers["X-Outlines"] = "[]"
         XCTAssertEqual(post("start"), 409)
         headers["X-Outlines"] = nil
-        headers["X-Minutes"] = "300"
         XCTAssertEqual(post("start"), 409)
-        headers["X-Minutes"] = nil
+        for invalid in ["0","-1","12","361","garbage"] {
+            headers["X-Minutes"] = invalid
+            XCTAssertEqual(post("start"), 409)
+        }
         XCTAssertNil(camera.receive)
+        headers["X-Minutes"] = "15"
         XCTAssertEqual(post("start"), 204)
+        headers["X-Minutes"] = nil
         XCTAssertEqual(post("start"), 409)
         XCTAssertEqual(try status()["startingWatch"] as? Bool, true)
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
@@ -630,6 +646,9 @@ final class AccessTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(status()["paused"] as? Bool))
         XCTAssertEqual(post("start"), 409)
         headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
+        headers["X-Minutes"] = "60"
+        XCTAssertEqual(post("start"), 409)
+        headers["X-Minutes"] = nil
         XCTAssertEqual(post("start"), 204)
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
         await camera.send(image, detection: camera.id)
@@ -666,6 +685,7 @@ final class AccessTests: XCTestCase {
         await monitor.enableStandby()
         XCTAssertNotNil(monitor.standby)
         headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
+        headers["X-Minutes"] = "15"
         XCTAssertEqual(post("start"), 204)
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
         let wrongSize = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,

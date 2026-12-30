@@ -8,7 +8,7 @@ Check on your dog from iPhone Safari using a Mac you already have at home. Save 
 
 ## Build and run
 
-Use macOS 14 or later and Xcode with a Swift 5.10 or newer toolchain. The app uses Apple frameworks and has no external Swift package dependencies. Tailscale is optional for local use.
+Use macOS 14 or later and Xcode with a Swift 5.10 or newer toolchain. Swift Package Manager downloads the pinned [Sparkle](https://sparkle-project.org/) framework on the first build. Tailscale is optional for local use.
 
 Run these commands from the repository root.
 
@@ -19,7 +19,13 @@ open CouchWatch.app
 
 The build script creates an ad hoc signed app in `.build` and a shortcut at the repository root. Open the app bundle to load the dashboard, icon and camera and microphone permission descriptions. Quit any older copy before launching another build. macOS may ask again for permissions or Keychain access after an update.
 
-If you have a release ZIP, choose the build for your Mac’s architecture, extract it and open **CouchWatch.app**. The development builds are ad hoc signed and lack Apple notarization. If macOS blocks a downloaded copy, build from source.
+For a GitHub release, extract the universal ZIP and move **CouchWatch.app** to Applications before opening it. The same ZIP works on Apple Silicon and Intel. Releases are ad hoc signed and lack Apple notarization. If macOS blocks a downloaded copy, build from source.
+
+### Software updates
+
+Install the first Sparkle-enabled release manually. Packaged releases check GitHub for updates about once an hour while running. By default Sparkle downloads signed updates in the background and installs them on quit. Change these options or read release notes in **Settings → General → Software updates**. You can also choose **Check for Updates…** from the app or paw menu. Local builds from `scripts/build-app` omit the update feed to protect development copies.
+
+Downloads can continue while monitoring. CouchWatch blocks update restarts during camera setup, active and paused sessions, and while a final save is pending. If a watch starts while the update window is open, finish the watch and select the update again. A normal quit still ends monitoring. After updating the Mac, refresh the iPhone dashboard to load the new version.
 
 ## Settings
 
@@ -31,14 +37,16 @@ Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Mon
 
 ![Camera setup with Couch and Bed marked in the preview and detection controls in the sidebar](docs/images/setup.png)
 
-1. In **Camera**, choose a duration, select **Prepare camera** and allow camera access. If either sound detector is enabled, the Mac checks microphone permission next.
+1. In **Camera**, select **Prepare camera** and allow camera access. If either sound detector is enabled, the Mac checks microphone permission next.
 2. Position the Mac. With **Track visits** on, drag corners or edges to fit the couch. Choose **Add area** to place another outline, then name and color it. Choose the Mac preview orientation during preparation. It stays fixed during the session and does not affect the iPhone view or saved photos.
 3. Choose a check interval from 2 to 30 seconds and turn on the sounds you want to detect. Setup and **Settings** share the same tracking and sound preferences. Both sound detectors default to off. Changes persist even if you cancel setup.
-4. In the sidebar below the watch areas, you can still change the duration or choose **Until…** for a 24-hour Warsaw time within the next six hours. CouchWatch remembers the fixed duration and saves valid area layouts per camera and resolution. A specific end time applies once. Choose **Save and return to standby** to finish setup, **Start monitoring** to begin now or **Cancel** to discard changes to the view.
+4. CouchWatch saves area layouts per camera and resolution. Choose **Save and return to standby** to finish setup, **Start monitoring** to begin now or **Cancel** to discard changes to the view.
 
-With a saved view, **Camera** opens in standby. The camera and microphone are off. Adjust duration or detection here and choose **Start monitoring** on either device. Use **Edit camera view** to move an outline or check the framing. If the camera or resolution changes, CouchWatch stops startup and asks you to review the areas.
+With a saved view, **Camera** opens in standby. The camera and microphone are off. Adjust detection here and choose **Start monitoring** on either device. Use **Edit camera view** to move an outline or check the framing. If the camera or resolution changes, CouchWatch stops startup and asks you to review the areas.
 
-A fixed duration starts with the first fresh camera frame. You can close Safari while you wait. **Until…** sets a deadline for both standby and monitoring. To stop waiting for the phone, choose **End standby** from the Mac paw menu. Use **Enable standby** to restore it or start a new session on the Mac.
+Standby has no deadline. You can close Safari while you wait. On the Mac or iPhone, choose **Start monitoring** or **Start camera**, pick a duration or use **Until…** for a Warsaw time within the next six hours, then press **Start**. The timer begins when the Mac accepts the start, including camera warm-up. Canceling the picker leaves the session unstarted. The last fixed duration confirmed on the Mac is suggested on both devices. An iPhone choice applies only to that session.
+
+To stop waiting for the phone, choose **End standby** from the Mac paw menu. Use **Enable standby** to restore it or start a new session on the Mac.
 
 By default, CouchWatch lets macOS dim, lock and turn off the display while monitoring continues. **Keep display awake** in camera setup or **Settings → General → Mac display** prevents idle display sleep during sessions started on this Mac. Pausing or ending a session releases the display. Starting or resuming from the phone never requests a lit display.
 
@@ -54,7 +62,7 @@ Turn off **Track visits** for camera access without image recognition. Sound det
 
 The bookmark opens the dashboard. The browser cookie proves the pairing. Use the same Safari profile to reconnect. If the Home Screen app uses a separate cookie store, pair there once. Pairing another browser replaces the previous one. **Resume connection when CouchWatch opens** is selected by default for new managed pairings. With a saved camera view and camera permission, reconnecting restores standby for the same pairing. A replacement browser needs fresh approval. Enable standby for it from the Mac paw menu or save the view again.
 
-If a control is missing after an update, reload Safari or reopen the Home Screen app. Check that the Mac says **Ready for your iPhone** or **Watch paused**, any selected deadline has not passed and Tailscale is connected. Use **Resume connection** if the Mac was offline at launch. A changed hostname, changed login or cleared cookie requires pairing again.
+If a control is missing after an update, reload Safari or reopen the Home Screen app. Check that the Mac says **Standby** or **Watch paused** and Tailscale is connected. Use **Resume connection** if the Mac was offline at launch. A changed hostname, changed login or cleared cookie requires pairing again.
 
 ### Sharing a Mac with another Tailscale service
 
@@ -80,7 +88,7 @@ On the Mac, open **Settings → Monitoring** to adjust detection during a sessio
 
 ### Ending a session
 
-On the Mac or iPhone, **End session** immediately saves the active or paused session to Activity, turns off the camera and microphone and returns to standby. The same happens when the session timer expires. The next session uses the same areas and starts with a full duration. If you end early, an **Until…** deadline still applies until that time passes.
+On the Mac or iPhone, **End session** immediately saves the active or paused session to Activity, turns off the camera and microphone and returns to standby. The same happens when the session timer expires. The next session uses the same areas. Choose a new duration or end time each time you start. Ending early clears the **Until…** deadline.
 
 If the final save fails, the camera and microphone still turn off. CouchWatch keeps the pending changes in memory. Resolve the storage problem and choose **Retry save** on the Mac before quitting. A retry preserves the original stop time and leaves remote start off.
 
@@ -100,7 +108,7 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 
 | Action | What happens |
 | --- | --- |
-| Start monitoring / Start camera | Starts the watch approved in Mac standby with the reviewed areas and the selected duration or end time. |
+| Start monitoring / Start camera | Choose a duration or end time, then tap **Start** to use the saved areas. |
 | Watch live / End live | Opens or closes a stream. Ending live playback leaves monitoring running. |
 | Pause | Closes the stream, camera and microphone while keeping the session open until its deadline. |
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
@@ -157,7 +165,7 @@ scripts/build-app --debug
 open CouchWatchDebug.app
 ```
 
-Node 20+ is only needed for the simulated dashboard tests. Run Swift tests on a Mac with access to the system H.264 and AAC encoders. The optional temporary Keychain test runs with `DOGCAM_TEST_KEYCHAIN=1 scripts/swift test --filter KeychainSmokeTests`.
+Use Node 20+ for dashboard tests and release automation. Run Swift tests on a Mac with access to the system H.264 and AAC encoders. The optional temporary Keychain test runs with `DOGCAM_TEST_KEYCHAIN=1 scripts/swift test --filter KeychainSmokeTests`.
 
 In a debug build choose **Developer → Preview iPhone Dashboard** (⌥⌘P) for a WebView with sample data. In either build choose **Show Logs** (⌥⌘L) for camera, tracking, connection and energy diagnostics. The app retains the last 300 log entries in memory. **Test photo** runs detection locally without starting a watch.
 
@@ -170,4 +178,10 @@ In a debug build choose **Developer → Preview iPhone Dashboard** (⌥⌘P) for
 
 ### Package a release
 
-Update the marketing version and numeric build in `Resources/Info.plist`. Both appear in Mac Settings and the dashboard footer. Run `scripts/package-release` to build for the current architecture, verify the extracted app signature and write a versioned ZIP and SHA-256 checksum under `dist/`. Attach those two files to the matching GitHub Release. Generated builds and local history are excluded from Git.
+Run `scripts/package-release --test` on any development Mac to build both architectures and exercise packaging, signing and verification with a temporary key. It discards the test artifacts. For real releases, Sparkle uses the login Keychain account `local.dogcam.CouchWatch`. Allow Sparkle’s tools to access the signing key when prompted. Keep a secure backup of that key following [Sparkle’s key management instructions](https://sparkle-project.org/documentation/#eddsa-ed25519-signatures). Losing the private key can require another manual installation. Never commit it or upload it with a release.
+
+1. For a new version, run `scripts/bump-version` for the next patch or `scripts/bump-version 0.3.0` for a specific higher version. Both increment the numeric build in `Resources/Info.plist`. Skip this step if the version is already prepared.
+2. Commit and push the release changes to `main`. Sign in with the GitHub CLI on the signing Mac.
+3. Run `scripts/package-release --publish`. It checks that the working tree is clean, HEAD matches GitHub main and both versions increased. It runs the Swift and dashboard tests, builds and verifies the universal ZIP, signs the update and feed, and creates the GitHub tag and latest release with all three assets. Release notes default to commit subjects since the last release. Use `--notes path/to/notes.txt` to supply your own text for both GitHub and Sparkle.
+
+Omit `--publish` to prepare signed files in `dist/` locally. For manual publication, attach the universal ZIP, its SHA-256 checksum and the unmodified `appcast.xml` to the matching `vX.Y.Z` release before marking it latest. The app reads [the latest feed](https://github.com/madamyk/CouchWatch/releases/latest/download/appcast.xml). A release without that asset breaks update checks.

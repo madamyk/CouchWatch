@@ -79,6 +79,15 @@ article button {margin:0;width:auto;font-size:14px;padding:0 14px;color:var(--ac
 .screen {margin-top:18px;aspect-ratio:16/9;background:var(--ink);overflow:hidden;border-radius:12px;position:relative}
 .screen>* {position:absolute;inset:0;object-fit:contain;width:100%;height:100%}
 #still {z-index:1}
+#sound {display:flex;align-items:center;justify-content:center;gap:8px;min-height:50px;
+  background:var(--fill);color:var(--on-fill);font-weight:700}
+#sound svg {flex:none}
+#sound[data-action=mute] {color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--surface));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 42%,transparent)}
+#sound:not([data-action=unmute]) .quiet,#sound:not([data-action=mute]) .waves,
+#sound:not([data-action=play]) .play,#sound[data-action=play] .speaker {display:none}
+#sound:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
+#end {min-height:50px}
 dialog {width:min(95%,800px);padding:12px}
 #bell,#dismissAlerts {display:grid;place-items:center;position:relative;flex:none;width:44px;min-height:44px;
   padding:0;margin:-4px -9px -4px -4px;background:transparent;color:var(--muted)}
@@ -99,6 +108,19 @@ dialog {width:min(95%,800px);padding:12px}
 #muteChoices .row button {flex:1 0 auto;margin-top:8px;width:auto;font-size:14px;color:var(--accent);padding:0 10px}
 #alerts #unmute {min-height:44px;font-size:15px}
 #disableAlerts {color:var(--danger)}
+#durationPicker {width:min(92%,390px);padding:22px;color:var(--text);text-align:center}
+#durationPicker h3 {font-size:21px}
+#durationMode {background:var(--ink);border-radius:14px;padding:4px;gap:4px;margin:18px 0}
+#durationPicker button {margin:0}
+#durationMode button {min-height:44px;background:transparent;border-radius:10px}
+#durationMode button[aria-pressed=true] {background:var(--surface);color:var(--accent)}
+#presets {display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#presets button {font-size:15px;padding:0 3px}
+#presets button[aria-pressed=true] {background:var(--fill);color:var(--on-fill)}
+#cancelStart,#confirmStart {flex:1}
+#stopTime {margin:0;padding:0 14px;width:100%;letter-spacing:normal;font:600 24px -apple-system,system-ui}
+#endHint {margin:16px 0;font-variant-numeric:tabular-nums}
+#endHint.invalid {color:var(--danger)}
 dialog::backdrop {background:#071012e6}
 dialog img {display:block;width:100%;max-height:70vh;object-fit:contain;border-radius:12px}
 #timeline {margin-top:16px;background:var(--surface);padding:15px 16px;border-radius:16px}

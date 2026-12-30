@@ -4,6 +4,7 @@ import CouchWatch
 @main struct CouchWatchApp: App {
     @NSApplicationDelegateAdaptor(CouchWatchDelegate.self) private var delegate
     @StateObject private var monitor = Monitor()
+    @StateObject private var updates = SoftwareUpdates()
     @State private var navigation = DashboardNavigation()
     #if DEBUG
     @State private var previewPhone = false
@@ -13,6 +14,7 @@ import CouchWatch
     var body: some Scene {
         Window("CouchWatch", id:"watch") {
             Dashboard(monitor: monitor, navigation: $navigation)
+                .environmentObject(updates)
                 #if DEBUG
                 .sheet(isPresented: $previewPhone) { PhonePreview() }
                 #endif
@@ -21,7 +23,16 @@ import CouchWatch
                 .task(id: monitor.canTrack) {
                     if monitor.canTrack { await monitor.remote.resumeIfRequested() }
                 }
-                .onAppear { delegate.showDashboard = { openWindow(id: "watch") } }
+                .task(id: monitor.canTrack) {
+                    if monitor.canTrack { await monitor.restoreStandbyOnMac() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    if monitor.standbyCameraDenied { Task { await monitor.restoreStandbyOnMac() } }
+                }
+                .onAppear {
+                    delegate.showDashboard = { openWindow(id: "watch") }
+                    updates.start(monitor: monitor)
+                }
                 .onDisappear { monitor.cancelPreparation() }
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in
                     monitor.stop()
@@ -33,6 +44,7 @@ import CouchWatch
         .windowResizability(.contentMinSize)
         .defaultSize(width: 1040, height: 640)
         .commands {
+            CommandGroup(after: .appInfo) { updateButton }
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…", action: showSettings).keyboardShortcut(",", modifiers: .command)
             }
@@ -52,6 +64,7 @@ import CouchWatch
             Button("Show CouchWatch") { show(.camera) }
             Button("Activity") { show(.timeline) }
             Button("Settings…", action: showSettings)
+            updateButton
             Button("Show Logs…", action: showLogs)
             #if DEBUG
             Menu("Developer") { developerActions }
@@ -70,18 +83,28 @@ import CouchWatch
                     else { monitor.cancelPreparation() }
                 }
             } else if monitor.standby != nil {
-                Button("Start monitoring") { Task { await monitor.startOnMac() } }
+                Button("Start monitoring") {
+                    show(.camera)
+                    navigation.choosingDuration = true
+                }.disabled(!monitor.canPrepare)
                 if monitor.standby?.pairing == nil, monitor.remote.access?.pairing != nil {
-                    Button("Enable standby for paired iPhone") { monitor.restoreStandby(requested: true) }
+                    Button("Enable standby for paired iPhone") { Task { await monitor.restoreStandbyOnMac(requested: true) } }
                 }
                 Button("End standby") { monitor.disableStandby() }
             } else if monitor.hasSavedView {
-                Button("Enable standby") { monitor.restoreStandby(requested: true) }
+                Button("Enable standby") { Task { await monitor.restoreStandbyOnMac(requested: true) } }
             }
             Divider()
             Button("Quit CouchWatch") { monitor.stop(); NSApp.terminate(nil) }
         } label: {
             Label("CouchWatch",systemImage:monitor.standby != nil ? "iphone.radiowaves.left.and.right" : monitor.phase == .idle ? "pawprint" : "pawprint.fill")
+        }
+    }
+
+    @ViewBuilder private var updateButton: some View {
+        if updates.enabled {
+            Button(updates.actionTitle, action: updates.check)
+                .disabled(!updates.canCheck || !monitor.canRestartForUpdate)
         }
     }
 
@@ -144,6 +167,7 @@ struct DashboardNavigation {
     var page: DashboardPage = .camera
     var session: UUID?
     var playhead: TimelineSelection?
+    var choosingDuration = false
 
     mutating func reviewLatest(event: String? = nil) {
         session = nil
@@ -160,10 +184,9 @@ struct Dashboard: View {
     @State private var pendingDelete: Visit?
     @State private var phoneSetup = false
     @State private var remindBeforeStart = false
-    @State private var choosingStopTime = false
     private var startHint: String {
-        monitor.trackingEnabled ? "Track visits now until the selected end time." :
-            "Start now without tracking visits or saving visit photos."
+        monitor.trackingEnabled ? "Choose how long to monitor visits." :
+            "Choose how long to run the camera without visit tracking."
     }
     @AppStorage("mirrorPreview") private var mirrorPreview = true
 
@@ -193,7 +216,7 @@ struct Dashboard: View {
         .background(palette.surface)
         .onChange(of: monitor.phase) { _, phase in
             if phase != .preparing { remindBeforeStart = false }
-            if phase == .armed || monitor.startingApprovedWatch { choosingStopTime = false }
+            navigation.choosingDuration = false
             if phase == .preparing && !monitor.startingApprovedWatch { navigation.page = .camera }
             if phase == .armed {
                 navigation.session = nil
@@ -201,9 +224,14 @@ struct Dashboard: View {
             }
         }
         .frame(minWidth: 910, minHeight: 560)
-        .sheet(isPresented: $choosingStopTime) {
-            StopTimePicker(initial: monitor.stopAt ?? Date().addingTimeInterval(Double(monitor.minutes * 60))) {
-                if monitor.phase != .armed && !monitor.startingApprovedWatch && !monitor.paused { monitor.stopAt = $0 }
+        .sheet(isPresented: $navigation.choosingDuration) {
+            SessionDurationPicker(monitor: monitor) { choice in
+                let editing = preparing
+                navigation.choosingDuration = false
+                Task {
+                    if editing { await monitor.arm(choice) }
+                    else { await monitor.startOnMac(choice) }
+                }
             }
         }
         .sheet(isPresented: $phoneSetup) { PhoneSetup(remote: monitor.remote) }
@@ -219,7 +247,7 @@ struct Dashboard: View {
         }
         .alert("Start without iPhone access?", isPresented: $remindBeforeStart) {
             Button("Check iPhone setup…") { phoneSetup = true }
-            Button("Start anyway") { Task { await monitor.arm() } }
+            Button("Choose duration…") { navigation.choosingDuration = true }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(monitor.remote.access?.csrf == nil && !monitor.remote.hasSavedPairing
@@ -276,11 +304,20 @@ struct Dashboard: View {
     }
 
     @ViewBuilder private var cameraWarning: some View {
-        if let error = monitor.error {
+        if monitor.checkingStandbyAccess {
+            Label("Checking permissions for standby…", systemImage: "lock")
+        } else if monitor.standbyCameraDenied {
+            HStack {
+                Label("Standby needs camera access.", systemImage: "video.slash")
+                Button("Open Camera Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+        } else if let error = monitor.error {
             Label(error, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-        } else if navigation.page == .camera, monitor.phase != .armed, monitor.standby == nil, monitor.watchLength(at: Date()) == nil {
-            Text("Choose a new end time within the next six hours.").foregroundStyle(.orange)
         }
     }
 
@@ -307,7 +344,7 @@ struct Dashboard: View {
                     }
                     cameraWarning
                     if cameraIdle {
-                        NewSessionSetup(monitor: monitor) { choosingStopTime = true }
+                        NewSessionSetup(monitor: monitor) { navigation.choosingDuration = true }
                     } else {
                         dashboardPanel
                             .frame(width: 480, height: max(monitor.paused ? 390 : 260, height * 0.48))
@@ -447,7 +484,8 @@ struct Dashboard: View {
     private var preparationControls: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                WatchDurationMenu(monitor: monitor, expanded: true) { choosingStopTime = true }
+                Text("Mirror preview").font(.callout.weight(.medium))
+                Spacer()
                 mirrorControl.disabled(monitor.image == nil)
             }
 
@@ -462,7 +500,7 @@ struct Dashboard: View {
                 .help("Save the camera view and return to standby with the camera and microphone off.")
 
                 Button {
-                    if PhoneSetupProgress(monitor.remote).readyForCheckIns { Task { await monitor.arm() } }
+                    if PhoneSetupProgress(monitor.remote).readyForCheckIns { navigation.choosingDuration = true }
                     else { remindBeforeStart = true }
                 } label: {
                     Label(monitor.trackingEnabled ? "Start monitoring" : "Start camera", systemImage: "play.fill")
@@ -547,102 +585,6 @@ extension Date {
     var warsaw: String {
         let parts = WatchTimer.calendar.dateComponents([.hour, .minute], from: self)
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-    }
-}
-
-struct WatchDurationMenu: View {
-    @Environment(\.dogPalette) private var palette
-    @ObservedObject var monitor: Monitor
-    var expanded = false
-    let chooseStopTime: () -> Void
-
-    var body: some View {
-        let duration = monitor.stopAt.map { "Until " + $0.warsaw } ?? durationLabel(monitor.minutes)
-        Menu {
-            Button { chooseStopTime() } label: {
-                Label("Until…", systemImage: "clock")
-            }
-            Divider()
-            ForEach(Monitor.durations, id: \.self) { m in
-                Button {
-                    monitor.stopAt = nil
-                    monitor.minutes = m
-                } label: {
-                    if monitor.stopAt == nil && monitor.minutes == m {
-                        Label(durationLabel(m), systemImage: "checkmark")
-                    } else {
-                        Text(durationLabel(m))
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "clock").frame(width: 20)
-                Text(duration).lineLimit(1).minimumScaleFactor(0.85)
-                    .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
-                Image(systemName: "chevron.down").font(.caption2.bold()).fixedSize()
-            }
-            .font(.callout.weight(.semibold)).foregroundStyle(palette.accent)
-            .padding(.horizontal, 12).frame(height: expanded ? 34 : 40)
-            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 11))
-        }
-        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
-        .accessibilityLabel("Duration, " + duration)
-    }
-
-    private func durationLabel(_ minutes: Int) -> String {
-        if minutes < 60 { return "\(minutes) min" }
-        return minutes == 60 ? "1 hour" : "\(minutes / 60) hours"
-    }
-}
-
-struct StopTimePicker: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.dogPalette) private var palette
-    @State private var hour: Int
-    @State private var minute: Int
-    let choose: (Date) -> Void
-
-    init(initial: Date, choose: @escaping (Date) -> Void) {
-        let parts = WatchTimer.calendar.dateComponents([.hour, .minute], from: initial)
-        _hour = State(initialValue: parts.hour ?? 0)
-        _minute = State(initialValue: parts.minute ?? 0)
-        self.choose = choose
-    }
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let now = context.date
-            let date = WatchTimer.nextStop(hour: hour, minute: minute, after: now)
-            VStack(alignment: .leading, spacing: 16) {
-                Label("Monitor until", systemImage: "clock").font(.title2.bold())
-                HStack(spacing: 8) {
-                    Picker("Hour", selection: $hour) {
-                        ForEach(0..<24, id: \.self) { Text(String(format: "%02d", $0)).tag($0) }
-                    }
-                    Text(":").font(.title2)
-                    Picker("Minute", selection: $minute) {
-                        ForEach(0..<60, id: \.self) { Text(String(format: "%02d", $0)).tag($0) }
-                    }
-                }
-                .labelsHidden().controlSize(.large).monospacedDigit()
-                if let date {
-                    let day = WatchTimer.calendar.isDate(now, inSameDayAs: date) ? "Today" : "Tomorrow"
-                    Text(day + " at " + date.warsaw + " · Warsaw time").foregroundStyle(.secondary)
-                } else {
-                    Text("Choose a Warsaw time within the next six hours.").foregroundStyle(.orange)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button("Set end time") {
-                        if let date { choose(date); dismiss() }
-                    }
-                    .keyboardShortcut(.defaultAction).disabled(date == nil).tint(palette.accent)
-                }
-            }
-            .padding(22).frame(width: 336)
-        }
     }
 }
 

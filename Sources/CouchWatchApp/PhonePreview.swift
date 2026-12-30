@@ -127,10 +127,9 @@ private struct PhoneWebView: NSViewRepresentable {
         data["microphoneAuthorized"] = true
         data["canChangeSound"] = running
         data["saveSoundClips"] = true
-        if running || pausedAt != nil { data["nextSessionSeconds"] = 3600 }
         if waiting || pausedAt != nil {
             data["standby"] = "sample-standby"
-            if pausedAt == nil { data["sessionSeconds"] = 3600 }
+            if pausedAt == nil { data["defaultMinutes"] = 60 }
             else { data["standbyUntil"] = start + Double(length) }
         }
         return .json(data)
@@ -173,14 +172,18 @@ private struct PhoneWebView: NSViewRepresentable {
             stopped = now
         case "/standby/start":
             guard !running, waiting || pausedAt != nil else { return Response(409) }
-            waiting = false
+            let minutes = request.value(forHTTPHeaderField: "X-Minutes")
+            let until = request.value(forHTTPHeaderField: "X-Until")
             if let pausedAt {
+                guard minutes == nil, until == nil else { return Response(409) }
                 pauses.append([pausedAt, Date().timeIntervalSince1970])
                 self.pausedAt = nil
             } else {
-                length = Int(Date().timeIntervalSince1970 - start) + 3600
+                guard let timer = Monitor.SessionLength(minutes: minutes, until: until)?.timer() else { return Response(409) }
+                length = Int(Date().timeIntervalSince1970 - start) + timer.remaining()
                 startedFromPhone = true
             }
+            waiting = false
             stopped = nil
             running = true
         case "/extend": length += 1800

@@ -3,10 +3,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 configuration=release
 name=CouchWatch
+release_dir=
 if [[ "${1:-}" == --debug ]]; then
     configuration=debug
     name=CouchWatchDebug
     shift
+elif [[ "${1:-}" == --release-dir ]]; then
+    release_dir=${2:?Missing release staging directory}
+    shift 2
+    scripts/swift build -c release --arch x86_64
+    intel=$(scripts/swift build -c release --arch x86_64 --show-bin-path)
+    set -- --arch arm64
 fi
 scripts/swift build -c "$configuration" "$@"
 bin=$(scripts/swift build -c "$configuration" --show-bin-path "$@")
@@ -16,6 +23,9 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/$name.app"
 mkdir -p "$app/Contents/MacOS"
 mkdir -p "$app/Contents/Resources/Web"
+mkdir -p "$app/Contents/Frameworks"
+ditto --noextattr --norsrc "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+cp .build/artifacts/sparkle/Sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE.txt"
 cp Resources/CouchWatch.icns Resources/RestingDog.svg Resources/Zara.png "$app/Contents/Resources/"
 cp Resources/Web/{index.html,style.css,activity.js,alerts.js,player.js,app.js,push.js,manifest.webmanifest,apple-touch-icon.png,walking-dog.svg} "$app/Contents/Resources/Web/"
 plutil -lint Resources/Info.plist
@@ -24,13 +34,22 @@ if [[ "$configuration" == debug ]]; then
     plutil -replace CFBundleIdentifier -string local.dogcam.CouchWatch.Debug "$app/Contents/Info.plist"
     plutil -replace CFBundleDisplayName -string "CouchWatch Debug" "$app/Contents/Info.plist"
 fi
-install -m 755 "$bin/CouchWatch" "$app/Contents/MacOS/CouchWatch"
+if [[ -n "$release_dir" ]]; then
+    lipo -create "$bin/CouchWatch" "$intel/CouchWatch" -output "$app/Contents/MacOS/CouchWatch"
+else
+    plutil -remove SUFeedURL "$app/Contents/Info.plist"
+    install -m 755 "$bin/CouchWatch" "$app/Contents/MacOS/CouchWatch"
+fi
 if [[ "$configuration" == release ]]; then
     strip -S "$app/Contents/MacOS/CouchWatch"
 fi
 xattr -cr "$app"
 codesign --force --sign - "$app"
-codesign --verify --strict --verbose "$app"
+codesign --verify --deep --strict --verbose "$app"
+if [[ -n "$release_dir" ]]; then
+    mv "$app" "$release_dir/"
+    exit 0
+fi
 output="$PWD/.build/$name.app"
 # Replace the generated bundle as a unit so old resources cannot linger.
 if [[ -e "$output" ]]; then mv "$output" "$stage/previous.app"; fi

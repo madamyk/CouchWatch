@@ -69,9 +69,13 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
       if (isCurrent(token)) { end(); notice('Could not start live view.'); }
     }
   }
-  function soundButton(active) {
-    $('sound').hidden = !active.audio;
-    $('sound').textContent = video.muted ? 'Unmute' : 'Mute';
+  function soundButton(active, needsPlay = false) {
+    const button = $('sound');
+    const label = needsPlay ? 'Tap to play' : video.muted ? 'Unmute' : 'Mute';
+    button.hidden = !needsPlay && !active.audio;
+    button.setAttribute('data-action', needsPlay ? 'play' : video.muted ? 'unmute' : 'mute');
+    button.setAttribute('aria-label', needsPlay ? label : label + ' live audio');
+    $('soundLabel').textContent = label;
   }
   function updatePlayer(data) {
     const active = view;
@@ -108,8 +112,7 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     soundButton(active);
     video.play().catch(() => {
       if (active !== view || active.audio !== audio || active.fallback) return;
-      $('sound').hidden = false;
-      $('sound').textContent = 'Tap to play';
+      soundButton(active, true);
     });
   }
   video.onplaying = () => {
@@ -144,7 +147,7 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     } catch {
       if (view !== active || active.audio !== audio || active.fallback) return;
       video.muted = true;
-      $('sound').textContent = 'Tap to play';
+      soundButton(active, true);
       notice('Playback is unavailable. Try restarting the live check.');
     }
   };

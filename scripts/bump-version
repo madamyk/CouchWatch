@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+// Prepare a version change for review alongside the rest of the release commit.
+const fs = require('node:fs')
+const path = require('node:path')
+const { execFileSync } = require('node:child_process')
+const file = path.join(__dirname, '../Resources/Info.plist')
+const plist = fs.readFileSync(file, 'utf8')
+function field(name) {
+    return new RegExp('(<key>' + name + '</key>\\s*<string>)([^<]+)(</string>)')
+}
+const short = field('CFBundleShortVersionString')
+const build = field('CFBundleVersion')
+const current = plist.match(short)[2]
+const number = Number(plist.match(build)[2])
+const [major, minor, patch] = current.split('.').map(Number)
+const next = process.argv[2] ?? [major, minor, patch + 1].join('.')
+const valid = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+if (process.argv.length > 3 || !valid.test(next) || !valid.test(current) ||
+    !Number.isSafeInteger(number + 1) || next.localeCompare(current, 'en', {numeric: true}) <= 0) {
+    console.error('Usage: scripts/bump-version [X.Y.Z] with a version higher than ' + current)
+    process.exit(1)
+}
+const updated = plist.replace(short, (_, start, old, end) => start + next + end)
+    .replace(build, (_, start, old, end) => start + (number + 1) + end)
+execFileSync('plutil', ['-lint', '-'], {input: updated})
+fs.writeFileSync(file, updated)
+console.log('Prepared CouchWatch v' + next + ' (' + (number + 1) + ')')

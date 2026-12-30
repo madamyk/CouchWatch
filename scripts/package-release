@@ -1,37 +1,127 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for option in "$@"; do
-    case "$option" in
-        --debug|-c|--configuration|--configuration=*|-cdebug)
-            echo "package-release always builds a release. Use scripts/build-app --debug for local debugging." >&2
-            exit 2
-            ;;
+fail() { echo "$*" >&2; exit 1; }
+publish=false
+test_only=false
+notes=
+while (( $# )); do
+    case "$1" in
+        --test) test_only=true ;;
+        --publish) publish=true ;;
+        --notes) shift; notes=${1:?Missing release notes path} ;;
+        *) fail "Usage: scripts/package-release [--notes FILE] [--test | --publish]" ;;
     esac
+    shift
 done
-scripts/build-app "$@"
-app=.build/CouchWatch.app
-version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
-arch=$(lipo -archs "$app/Contents/MacOS/CouchWatch" | tr ' ' '-')
-name="CouchWatch-v${version}-$arch.zip"
-mkdir -p dist
 
+info=Resources/Info.plist
+read_info() { plutil -extract "$1" raw -o - "$info"; }
+version=$(read_info CFBundleShortVersionString)
+build=$(read_info CFBundleVersion)
+account=$(read_info CFBundleIdentifier)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[1-9][0-9]*$ ]] || fail "Invalid release version or build"
+tag=v$version
+repo=madamyk/CouchWatch
+base=https://github.com/$repo/releases
+[[ "$(read_info SUFeedURL)" == "$base/latest/download/appcast.xml" ]] || fail "Unexpected Sparkle feed URL"
+name="CouchWatch-$tag-universal.zip"
 stage=$(mktemp -d "${TMPDIR:-/tmp}/CouchWatch-package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
+out="$stage/artifacts"
+mkdir "$out"
+previous=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || true)
+head_sha=$(git rev-parse HEAD)
 
-# Copy to clean staging area and strip all extended attributes/FinderInfo
-ditto --norsrc --noextattr "$app" "$stage/CouchWatch.app"
-xattr -cr "$stage/CouchWatch.app"
+check_source() {
+    [[ -z "$(git status --porcelain)" && "$(git rev-parse HEAD)" == "$head_sha" ]] || fail "Commit all changes before publishing."
+    [[ "$(gh api "repos/$repo/commits/main" --jq .sha)" == "$head_sha" ]] || fail "Push this commit to main before publishing."
+    [[ -n "$previous" && "$(gh release view -R "$repo" --json tagName --jq .tagName)" == "$previous" ]] ||
+        fail "Fetch the latest release tag with git fetch origin --tags before publishing."
+    [[ "$previous" != "$tag" && "$(printf '%s\n' "$previous" "$tag" | sort -V | tail -1)" == "$tag" ]] ||
+        fail "Increase the version before publishing."
+    previous_build=$(git show "$previous:$info" | plutil -extract CFBundleVersion raw -o - -)
+    (( build > previous_build )) || fail "Increase CFBundleVersion above $previous_build."
+    tags=$(gh api "repos/$repo/git/matching-refs/tags/$tag" --jq '.[].ref')
+    if grep -Fxq "refs/tags/$tag" <<<"$tags"; then fail "Tag $tag already exists."; fi
+}
+if $publish; then
+    if $test_only; then fail "--test cannot publish"; fi
+    # gh creates tags remotely. Fetch the previous one for build checks and release notes.
+    latest=$(gh release view -R "$repo" --json tagName --jq .tagName)
+    [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Unexpected latest tag: $latest"
+    git fetch --no-tags origin "refs/tags/$latest:refs/tags/$latest"
+    git merge-base --is-ancestor "$latest" "$head_sha" || fail "The latest release is missing from this branch."
+    previous=$latest
+    check_source
+    scripts/swift test
+    node scripts/test-dashboard.mjs
+fi
 
-# Re-sign the clean staged copy after stripping extended attributes.
-# (Replace "-" with your Developer ID identity if distributing outside your Mac)
-codesign --force --deep --sign - "$stage/CouchWatch.app"
+release_notes="$out/${name%.zip}.txt"
+if [[ -n "$notes" ]]; then
+    cp "$notes" "$release_notes"
+elif [[ -n "$previous" ]]; then
+    git log --no-merges --format='- %s' "$previous..$head_sha" > "$release_notes"
+fi
+if [[ ! -s "$release_notes" ]]; then
+    [[ -z "$notes" ]] || fail "Empty release notes"
+    echo "CouchWatch $tag" > "$release_notes"
+fi
 
-# Archive and verify cleanly
-ditto -c -k --norsrc --noextattr --keepParent "$stage/CouchWatch.app" "$stage/$name"
-ditto -x -k --norsrc "$stage/$name" "$stage/check"
-codesign --verify --strict --verbose "$stage/check/CouchWatch.app"
+scripts/build-app --release-dir "$stage"
+tools=.build/artifacts/sparkle/Sparkle/bin
+if $test_only; then
+    # Exercise signing without a maintainer key. This copy never leaves staging.
+    public_key=$(node - "$stage/test-key" <<'JS'
+const { privateKey, publicKey } = require('node:crypto').generateKeyPairSync('ed25519')
+const raw = (key, field) => Buffer.from(key.export({format: 'jwk'})[field], 'base64url').toString('base64')
+require('node:fs').writeFileSync(process.argv[2], raw(privateKey, 'd'), { mode: 0o600 })
+console.log(raw(publicKey, 'x'))
+JS
+    )
+    signing=(--ed-key-file "$stage/test-key")
+    plutil -replace SUPublicEDKey -string "$public_key" "$stage/CouchWatch.app/Contents/Info.plist"
+    codesign --force --sign - "$stage/CouchWatch.app"
+else
+    signing=(--account "$account")
+    public_key=$("$tools/generate_keys" --account "$account" -p)
+    [[ "$public_key" == "$(read_info SUPublicEDKey)" ]] || fail "The CouchWatch Keychain signing key does not match SUPublicEDKey."
+fi
 
-mv "$stage/$name" "dist/$name"
-(cd dist && shasum -a 256 "$name" > "$name.sha256" && shasum -a 256 -c "$name.sha256")
-echo "$PWD/dist/$name"
+# Preserve Sparkle's own signed helpers and symlinks. Verify the actual downloaded layout.
+ditto -c -k --norsrc --noextattr --keepParent "$stage/CouchWatch.app" "$out/$name"
+ditto -x -k --norsrc "$out/$name" "$stage/check"
+app="$stage/check/CouchWatch.app"
+codesign --verify --deep --strict --verbose "$app"
+lipo "$app/Contents/MacOS/CouchWatch" -verify_arch arm64 x86_64
+lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch arm64 x86_64
+(cd "$out" && shasum -a 256 "$name" > "$name.sha256" && shasum -a 256 -c "$name.sha256")
+
+# Generate a fresh single-release feed with a version-specific ZIP URL.
+"$tools/generate_appcast" "${signing[@]}" --maximum-deltas 0 --embed-release-notes \
+    --download-url-prefix "$base/download/$tag/" --full-release-notes-url "$base/tag/$tag" "$out"
+feed="$out/appcast.xml"
+"$tools/sign_update" "${signing[@]}" --verify "$feed"
+field() { xmllint --nonet --xpath "string(/rss/channel/$1)" "$feed"; }
+[[ "$(field '*[local-name()="bundleIdentifier"]')" == "$account" &&
+   "$(field 'item/*[local-name()="version"]')" == "$build" &&
+   "$(field 'item/*[local-name()="shortVersionString"]')" == "$version" &&
+   -n "$(field 'item/description')" &&
+   "$(field 'item/enclosure/@url')" == "$base/download/$tag/$name" &&
+   "$(field 'item/enclosure/@length')" == "$(stat -f %z "$out/$name")" ]] || fail "Unexpected Sparkle feed contents"
+signature=$(field 'item/enclosure/@*[local-name()="edSignature"]')
+"$tools/sign_update" "${signing[@]}" --verify "$out/$name" "$signature"
+
+if $test_only; then
+    echo "Verified $tag ($build) with a disposable signing key. No files published or saved to dist."
+    exit 0
+fi
+mkdir -p dist
+cp "$out/$name" "$out/$name.sha256" "$feed" "$release_notes" dist/
+echo "Verified $tag ($build) in $PWD/dist"
+if $publish; then
+    check_source
+    gh release create "$tag" --repo "$repo" --target "$head_sha" --latest --fail-on-no-commits \
+        --title "CouchWatch $tag" --notes-file "$release_notes" "$out/$name" "$out/$name.sha256" "$feed"
+fi

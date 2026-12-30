@@ -5,9 +5,10 @@ import XCTest
 @MainActor final class PhonePreviewTests: XCTestCase {
     func testInteractiveSampleDashboard() throws {
         let preview = PreviewDashboard(accent: 0xFD90BC)
-        func load(_ path: String, tracking: String? = nil) throws -> Response {
+        func load(_ path: String, tracking: String? = nil, minutes: String? = nil) throws -> Response {
             var request = URLRequest(url: try XCTUnwrap(URL(string: "dogcam-preview://phone" + path)))
             request.setValue(tracking, forHTTPHeaderField: "X-Tracking")
+            request.setValue(minutes, forHTTPHeaderField: "X-Minutes")
             return try preview.response(for: request)
         }
         func status() throws -> [String: Any] {
@@ -53,7 +54,8 @@ import XCTest
         XCTAssertNotNil(try status()["standby"])
         XCTAssertNil(try status()["outlines"])
         XCTAssertEqual(try load("/standby/preview").status, 404)
-        XCTAssertEqual(try load("/standby/start").status, 204)
+        XCTAssertEqual(try load("/standby/start").status, 409)
+        XCTAssertEqual(try load("/standby/start", minutes: "30").status, 204)
         XCTAssertEqual(try status()["remoteWatch"] as? Bool, true)
         XCTAssertNil(try status()["standby"])
         XCTAssertEqual(try load("/pause").status, 204)

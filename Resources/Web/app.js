@@ -17,6 +17,7 @@ function updateDashboard(version) {
 const clock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit', second: '2-digit'
 });
+const warsawDay = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Warsaw', day:'numeric'});
 const time = seconds => clock.format(seconds * 1000);
 const minutesOnly = seconds => time(seconds).slice(0, 5);
 const rangeTime = (at, span) => span < 300 ? time(at) : minutesOnly(at);
@@ -114,10 +115,10 @@ function standbyPanel(data) {
   }
   if (!data.standby) return;
   const pending = startingWatch || data.startingWatch;
-  $('until').textContent = data.sessionSeconds && !data.paused
-    ? 'Session length · ' + duration(data.sessionSeconds)
-    : 'Session ends at ' + minutesOnly(data.standbyUntil) + ' · Warsaw';
-  $('observation').textContent = pending ? 'Starting camera…' : data.paused ? 'Paused' : 'Ready to start';
+  $('until').textContent = data.paused
+    ? 'Session ends at ' + minutesOnly(data.standbyUntil) + ' · Warsaw'
+    : pending ? 'Standby' : 'Ready to start';
+  $('observation').textContent = pending ? 'Starting camera…' : data.paused ? 'Paused' : 'On standby';
   const features = [];
   if (data.tracking) features.push('Visit tracking');
   if (data.barks) features.push('Barking');
@@ -128,13 +129,80 @@ function standbyPanel(data) {
   button.disabled = !!pending;
   button.textContent = pending ? 'Starting…' : data.paused ? 'Resume monitoring' : features.length ? 'Start monitoring' : 'Start camera';
 }
-$('arm').onclick = async () => {
+const picker = $('durationPicker');
+const presetMinutes = [1, 15, 30, 60, 120, 180, 240, 300, 360];
+let draft;
+const presetButtons = presetMinutes.map(value => {
+  const button = document.createElement('button');
+  button.textContent = value < 60 ? value + ' min' : value === 60 ? '1 hour' : value / 60 + ' hours';
+  button.onclick = () => { draft.minutes = value; renderDuration(); };
+  $('presets').append(button);
+  return button;
+});
+// Resolve wall time against the Mac's clock, even when the phone is in another
+// time zone. Walking actual minutes also skips nonexistent DST times.
+function selectedEnd() {
+  if (!draft.until) return status.now + draft.minutes * 60;
+  const target = $('stopTime').value;
+  if (!target) return null;
+  const first = Math.floor(status.now / 60) * 60 + 60;
+  for (let at = first; at <= status.now + 21600; at += 60) {
+    if (minutesOnly(at) === target) return at;
+  }
+  return null;
+}
+function renderDuration() {
+  $('fixedDuration').setAttribute('aria-pressed', String(!draft.until));
+  $('untilMode').setAttribute('aria-pressed', String(draft.until));
+  $('presets').hidden = draft.until;
+  $('stopTime').hidden = !draft.until;
+  presetButtons.forEach((button, index) => {
+    button.setAttribute('aria-pressed', String(draft.minutes === presetMinutes[index]));
+  });
+  const end = selectedEnd();
+  $('confirmStart').disabled = end == null;
+  $('endHint').className = end == null ? 'invalid' : '';
+  let hint = 'Choose a Warsaw time within the next six hours.';
+  if (end != null) {
+    const day = warsawDay.format(end * 1000) === warsawDay.format(status.now * 1000) ? 'today' : 'tomorrow';
+    hint = 'Ends ' + day + ' at ' + minutesOnly(end) + ' · Warsaw time';
+    if (status.tracking && end - status.now <= status.interval) hint += ' · Too little time for two visit checks.';
+  }
+  if ($('endHint').textContent !== hint) $('endHint').textContent = hint;
+}
+function closeDuration() {
+  draft = null;
+  if (picker.open) picker.close();
+}
+$('fixedDuration').onclick = () => { draft.until = false; renderDuration(); };
+$('untilMode').onclick = () => { draft.until = true; renderDuration(); };
+$('stopTime').oninput = renderDuration;
+$('cancelStart').onclick = closeDuration;
+picker.oncancel = closeDuration;
+$('arm').onclick = () => {
+  if (startingWatch || !status?.standby || status.startingWatch || document.hidden || picker.open) return;
+  if (status.paused) return startWatch({});
+  const minutes = presetMinutes.includes(status.defaultMinutes) ? status.defaultMinutes : 180;
+  draft = {token:status.standby, minutes, until:false};
+  $('stopTime').value = minutesOnly(status.now + minutes * 60);
+  renderDuration();
+  picker.showModal();
+};
+$('confirmStart').onclick = () => {
+  if (!draft || !picker.open || status.standby !== draft.token || status.paused) return;
+  const end = selectedEnd();
+  if (end == null) return renderDuration();
+  const headers = draft.until ? {'X-Until':String(end)} : {'X-Minutes':String(draft.minutes)};
+  closeDuration();
+  return startWatch(headers);
+};
+async function startWatch(headers) {
   if (startingWatch || !status?.standby || status.startingWatch || document.hidden) return;
   startingWatch = true;
   generation++;
   standbyPanel(status);
   try {
-    await request('/standby/start', {'X-Standby':status.standby});
+    await request('/standby/start', {'X-Standby':status.standby, ...headers});
     notice();
   } catch {
     notice(status?.paused ? 'Couldn’t resume monitoring. Check that the session is still paused.' :
@@ -222,6 +290,10 @@ function show(data) {
     }
   }
   status = data;
+  if (draft) {
+    if (data.standby !== draft.token || data.paused || data.startingWatch || data.watch) closeDuration();
+    else renderDuration();
+  }
   alerts.render(data);
   lastContact = time(data.now);
   linkState();
@@ -282,6 +354,7 @@ async function refresh() {
     show(data);
   } catch (e) {
     if (token !== generation) return;
+    closeDuration();
     player.end();
     activity.hide();
     $('dashboard').hidden = true;
@@ -414,6 +487,7 @@ for (const key of ['barks','whimpers']) {
   $(key).onchange = () => updateSetting('/sound-detection', {'X-Detector':key, 'X-Enabled':$(key).checked ? 'on' : 'off'});
 }
 function hide() {
+  closeDuration();
   connection('Connecting');
   if ($('pair').hidden) linkState('Connecting to your Mac…', 'Checking the camera status.');
   player.end();

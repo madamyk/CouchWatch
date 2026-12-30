@@ -14,7 +14,9 @@ import CouchWatch
         guard request.method == "POST", dashboardActive, let controller = startController,
               let grant = controller.standby, let pairing = grant.pairing, pairing == pairingID,
               request.headers["x-standby"] == grant.token,
-              request.headers["x-minutes"] == nil, request.headers["x-outlines"] == nil else { return Response(409) }
+              request.headers["x-outlines"] == nil else { return Response(409) }
+        let minutes = request.headers["x-minutes"], until = request.headers["x-until"]
+        if controller.paused && (minutes != nil || until != nil) { return Response(409) }
         if request.path != "/standby/start" {
             guard controller.paused, controller.phase == .idle else { return Response(409) }
             if request.path == "/standby/new" {
@@ -22,7 +24,9 @@ import CouchWatch
             }
             return Response(controller.stop() ? 204 : 507)
         }
-        return Response(controller.startFromPhone() ? 204 : 409)
+        if controller.paused { return Response(controller.startFromPhone() ? 204 : 409) }
+        guard let choice = Monitor.SessionLength(minutes: minutes, until: until) else { return Response(409) }
+        return Response(controller.startFromPhone(choice) ? 204 : 409)
     }
 
     private func finishToStandby(_ controller: Monitor) -> Response {
@@ -47,7 +51,7 @@ import CouchWatch
         case .live:
             return startLive()
         case .standby:
-            guard dashboardActive, request.headers["x-minutes"] == nil,
+            guard dashboardActive, request.headers["x-minutes"] == nil, request.headers["x-until"] == nil,
                   request.headers["x-outlines"] == nil else { return Response(409) }
             guard let controller = startController else { return Response(409) }
             return finishToStandby(controller)
@@ -79,6 +83,22 @@ import CouchWatch
             return Response(204)
         case .disarm:
             return Response(monitor.stop(stalled: false) ? 204 : 507)
+        }
+    }
+}
+
+extension Monitor.SessionLength {
+    // The phone sends exactly one preset or a whole-minute Unix timestamp.
+    // The Mac enforces the six-hour limit again when it starts the timer.
+    init?(minutes: String?, until: String?) {
+        if let minutes, until == nil, let value = Int(minutes), String(value) == minutes,
+           Monitor.durations.contains(value) {
+            self = .minutes(value)
+        } else if let until, minutes == nil, let value = Int(until), String(value) == until,
+                  value > 0, value.isMultiple(of: 60) {
+            self = .until(Date(timeIntervalSince1970: Double(value)))
+        } else {
+            return nil
         }
     }
 }

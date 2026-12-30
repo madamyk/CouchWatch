@@ -373,13 +373,10 @@ final class SessionManagementTests: XCTestCase {
         XCTAssertEqual(end.warsaw, "00:05")
         XCTAssertNil(WatchTimer.nextStop(hour: 23, minute: 55, after: now))
         XCTAssertNil(WatchTimer.nextStop(hour: 5, minute: 59, after: now))
-        let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"))
-        monitor.stopAt = end
-        XCTAssertEqual(monitor.watchLength(at: now.addingTimeInterval(80)), 300)
-        XCTAssertNil(monitor.watchLength(at: end))
+        let length = Monitor.SessionLength.until(end)
+        XCTAssertEqual(length.timer(at: now.addingTimeInterval(80))?.remaining(), 300)
+        XCTAssertNil(length.timer(at: end))
+        XCTAssertNil(length.timer(at: end.addingTimeInterval(-21601)))
         let instant = ContinuousClock.now
         let timer = WatchTimer(seconds: 300.1, now: instant)
         XCTAssertEqual(timer.remaining(at: instant), 301)

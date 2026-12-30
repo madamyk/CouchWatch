@@ -368,7 +368,7 @@ final class DogSoundTests: XCTestCase {
         await monitor.enableStandby()
         XCTAssertEqual(checks, 2)
         XCTAssertEqual(source.starts, 0)
-        XCTAssertTrue(monitor.startFromPhone())
+        XCTAssertTrue(monitor.startFromPhone(.minutes(15)))
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
         await camera.send(image, detection: camera.id)
         XCTAssertEqual(monitor.phase, .armed)

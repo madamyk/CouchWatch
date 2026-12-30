@@ -123,19 +123,12 @@ import CouchWatch
             status["observation"] = outdated ? "Standby · Reload this page to start" :
                 (controller.startingApprovedWatch ? "Starting camera…" : "Ready to start")
             status["standby"] = grant.token
-            switch grant.timing {
-            case let .duration(minutes):
-                status["sessionSeconds"] = minutes * 60
-            case let .deadline(timer):
+            if controller.paused, let timer = grant.limit {
                 status["standbyUntil"] = now.timeIntervalSince1970 + Double(timer.remaining())
+            } else {
+                status["defaultMinutes"] = controller.minutes
             }
             status["startingWatch"] = controller.startingApprovedWatch
-        }
-        if let timing = startController?.nextSessionTiming {
-            switch timing {
-            case let .duration(minutes): status["nextSessionSeconds"] = minutes * 60
-            case let .deadline(timer): status["nextSessionUntil"] = now.timeIntervalSince1970 + Double(timer.remaining())
-            }
         }
         status["paused"] = startController?.paused == true
         status["remoteWatch"] = startController?.remoteWatch == true

@@ -5,12 +5,14 @@ import CouchWatch
 
 final class SimulatedCamera: CameraSource {
     var authorized = true
+    var grantAccessOnRequest = false
     var schedule = DetectionSchedule(id: nil)
     var id: UUID? { schedule.id }
     var receive: ((Result<Frame, Error>) -> Void)?
     private(set) var accessRequests = 0
     func requestAccess() async -> Bool {
         accessRequests += 1
+        if grantAccessOnRequest { authorized = true }
         return authorized
     }
     func start(tracking schedule: DetectionSchedule, _ receive: @escaping (Result<Frame, Error>) -> Void) {
@@ -417,7 +419,7 @@ final class TrackingTests: XCTestCase {
         first.detectionInterval = .ten
         first.trackingEnabled = false
         let end = Date().addingTimeInterval(3600)
-        first.stopAt = end
+        defaults.set(end, forKey: "pendingStopAt")
         await first.enableStandby()
         first.stop()
 
@@ -425,7 +427,8 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(second.minutes, 30)
         XCTAssertEqual(second.detectionInterval, .ten)
         XCTAssertFalse(second.trackingEnabled)
-        XCTAssertEqual(try XCTUnwrap(second.stopAt).timeIntervalSince(end), 0, accuracy: 0.001)
+        XCTAssertNil(second.standby?.limit)
+        XCTAssertNil(defaults.object(forKey: "pendingStopAt"))
         try await camera.preparePreview(second)
         second.trackingEnabled = true
         XCTAssertEqual(second.areas.first?.name, "Sofa")
@@ -438,9 +441,9 @@ final class TrackingTests: XCTestCase {
         await third.arm()
         XCTAssertEqual(third.phase, .armed)
         third.stop()
-        XCTAssertNil(try newMonitor().stopAt)
+        XCTAssertNil(try newMonitor().standby?.limit)
         defaults.set(Date.distantPast, forKey: "pendingStopAt")
-        XCTAssertNil(try newMonitor().stopAt)
+        XCTAssertNil(try newMonitor().standby?.limit)
     }
 
     @MainActor func testDisplayAwakeOnlyDuringLocalMonitoring() async throws {

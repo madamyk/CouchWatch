@@ -62,15 +62,8 @@ struct DashboardPanel<Controls: View>: View {
                         .frame(width: 40, height: 40)
                         .background(palette.accent.opacity(0.13), in: Circle())
                     VStack(alignment: .leading, spacing: 4) {
-                        Group {
-                            switch standby.timing {
-                            case let .duration(minutes):
-                                Text("Session length · " + elapsed(Double(minutes * 60)))
-                            case let .deadline(timer):
-                                Text("Ends at " + Date().addingTimeInterval(Double(timer.remaining())).warsaw)
-                            }
-                        }
-                        .font(.headline).monospacedDigit()
+                        Text(standby.limit.map { "Ends at " + Date().addingTimeInterval(Double($0.remaining())).warsaw } ?? "Starting camera…")
+                            .font(.headline).monospacedDigit()
                         Text("Keep the lid open.").font(.callout).foregroundStyle(.secondary)
                     }
                 }

@@ -80,7 +80,7 @@ import CouchWatch
     enum SoundSetting: String { case detectBarks, detectWhimpersAndHowls }
 
     var canChangeSoundDetection: Bool {
-        canTrack && !requestingSound && (phase != .preparing || (!startingApprovedWatch && image != nil))
+        canTrack && !requestingSound && !checkingStandbyAccess && (phase != .preparing || (!startingApprovedWatch && image != nil))
     }
 
     private func checkMicrophone() async -> Bool {
@@ -249,25 +249,34 @@ import CouchWatch
     @Published private(set) var countdown = 0
     @Published private(set) var lastFrame: Date?
     var lastDetection: Date? { latest.date }
-    static let durations = [1, 15, 30, 60, 120, 180, 240, 300, 360]
+    nonisolated static let durations = [1, 15, 30, 60, 120, 180, 240, 300, 360]
     @Published var minutes: Int {
-        didSet { defaults.set(minutes, forKey: "watchMinutes"); updateStandbyTiming() }
+        didSet { defaults.set(minutes, forKey: "watchMinutes") }
     }
-    @Published var stopAt: Date? {
-        didSet { defaults.set(stopAt, forKey: "pendingStopAt"); updateStandbyTiming() }
+
+    enum SessionLength {
+        case minutes(Int)
+        case until(Date)
+
+        func timer(at now: Date = Date()) -> WatchTimer? {
+            switch self {
+            case .minutes(let value):
+                guard Monitor.durations.contains(value) else { return nil }
+                return WatchTimer(minutes: value)
+            case .until(let date):
+                let seconds = date.timeIntervalSince(now)
+                guard seconds > 0, seconds <= Double(WatchTimer.maxSeconds) else { return nil }
+                return WatchTimer(seconds: seconds)
+            }
+        }
     }
-    func watchLength(at now: Date) -> TimeInterval? {
-        guard let stopAt else { return Double(minutes * 60) }
-        let seconds = stopAt.timeIntervalSince(now)
-        return seconds > 0 && seconds <= Double(WatchTimer.maxSeconds) ? seconds : nil
-    }
+
     @Published private(set) var allSessions: [WatchSession] = []
     var sessions: [WatchSession] { allSessions.filter { !$0.archived } }
     @Published var areas: [WatchArea] = [.couch]
     @Published var selectedArea = WatchArea.couch.id
     @Published var drawing = false
     private var session: WatchSession?
-    private var sessionTiming: Standby.Timing?
     private var nextHeartbeat = ContinuousClock.now
     @Published var error: String?
     @Published private(set) var saveIssue: String?
@@ -275,32 +284,16 @@ import CouchWatch
     var hasPendingSave: Bool { pendingFinish != nil }
     private var key: String?
     @Published private(set) var hasSavedView = false
+    @Published private(set) var checkingStandbyAccess = false
+    @Published private(set) var standbyCameraDenied = false
     private let camera: CameraSource
     let remote: Remote
     struct Standby {
         // Only this browser can start or resume. A nil pairing allows Mac resume only.
         var pairing: UUID?
-        // A duration starts on the first approved frame. An explicit stop time
-        // or a paused session already has a deadline that cannot move.
-        enum Timing {
-            case duration(minutes: Int)
-            case deadline(WatchTimer)
-
-            var limit: WatchTimer? {
-                if case let .deadline(timer) = self { return timer }
-                return nil
-            }
-
-            func sessionTimer(at now: ContinuousClock.Instant = .now) -> WatchTimer {
-                switch self {
-                case let .duration(minutes): return WatchTimer(minutes: minutes, now: now)
-                case let .deadline(timer): return timer
-                }
-            }
-        }
-
-        let timing: Timing
-        var expired: Bool { timing.limit?.remaining() == 0 }
+        // Idle standby is untimed. Only a confirmed start or a pause has a deadline.
+        var limit: WatchTimer?
+        var expired: Bool { limit?.remaining() == 0 }
         let cameraKey: String
         let areas: [WatchArea]
         let token = UUID().uuidString
@@ -313,7 +306,7 @@ import CouchWatch
     var currentSessionID: UUID? { session?.id }
     var startingApprovedWatch: Bool { standby != nil && phase == .preparing }
     var standbyEnd: Date? {
-        standby?.timing.limit.map { Date().addingTimeInterval(Double($0.remaining())) }
+        standby?.limit.map { Date().addingTimeInterval(Double($0.remaining())) }
     }
     private(set) var watchID = ""
     var fresh: Bool { image != nil && lastUpdate.duration(to: .now) < .seconds(3) }
@@ -336,8 +329,25 @@ import CouchWatch
     private var lastUpdate = ContinuousClock.now
     private var nextCleanup = ContinuousClock.now
     private var hasAccess = false
-    var ready: Bool { canPrepare && watchLength(at: Date()) != nil && image != nil && (!trackingEnabled || (!drawing && WatchArea.valid(areas))) }
-    var canPrepare: Bool { !requestingSound && history != nil && saveIssue == nil }
+    var ready: Bool { canPrepare && image != nil && (!trackingEnabled || (!drawing && WatchArea.valid(areas))) }
+    @Published private(set) var restartingForUpdate = false
+    var canPrepare: Bool {
+        !restartingForUpdate && !checkingStandbyAccess && !requestingSound && history != nil && saveIssue == nil
+    }
+    var canRestartForUpdate: Bool {
+        phase == .idle && session == nil && !hasPendingSave && !checkingStandbyAccess && !requestingSound && !restartingForUpdate
+    }
+
+    func beginUpdateRestart() -> Bool {
+        guard canRestartForUpdate else { return false }
+        restartingForUpdate = true
+        return true
+    }
+
+    func cancelUpdateRestart() {
+        if restartingForUpdate { restartingForUpdate = false }
+    }
+
     var canTrack: Bool { history != nil }
     var timeLeft: String {
         if countdown < 300 { return String(format: "%d:%02d", countdown / 60, countdown % 60) }
@@ -380,11 +390,8 @@ import CouchWatch
         layouts = AreaLayoutStore(defaults: defaults)
         let savedMinutes = defaults.integer(forKey: "watchMinutes")
         minutes = Self.durations.contains(savedMinutes) ? savedMinutes : 180
-        // An absolute deadline can be restored while pending, never repeated the next day.
-        if let end = defaults.object(forKey: "pendingStopAt") as? Date,
-           end.timeIntervalSinceNow > 0, end.timeIntervalSinceNow <= Double(WatchTimer.maxSeconds) {
-            stopAt = end
-        }
+        // Older versions saved a pending end time before the user started.
+        defaults.removeObject(forKey: "pendingStopAt")
         currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
         saveExitPhotos = defaults.object(forKey: "saveExitPhotos") as? Bool ?? true
         alerts = defaults.data(forKey: "alertPreferences").flatMap {
@@ -424,11 +431,6 @@ import CouchWatch
         }
     }
 
-    private var selectedTiming: Standby.Timing? {
-        guard let seconds = watchLength(at: Date()) else { return nil }
-        return stopAt == nil ? .duration(minutes: minutes) : .deadline(WatchTimer(seconds: seconds))
-    }
-
     // Pairing a replacement browser must not transfer an existing approval,
     // even if the new pairing has already been saved to Keychain on relaunch.
     private var standbyPairing: UUID? {
@@ -444,24 +446,51 @@ import CouchWatch
         }
     }
 
+    // A rebuilt app can have a saved layout but no current macOS permissions.
+    // Only the local window or menu can prompt. Neither starts capture.
+    func restoreStandbyOnMac(requested: Bool = false) async {
+        guard phase == .idle, !paused, canPrepare, hasSavedView,
+              requested || !defaults.bool(forKey: "standbyDisabled") else { return }
+        let pairing = remote.access?.pairing?.id
+        guard await checkStandbyAccess(), !requested || pairing == remote.access?.pairing?.id else { return }
+        restoreStandby(requested: requested)
+    }
+
+    private func checkStandbyAccess() async -> Bool {
+        let token = generation
+        checkingStandbyAccess = true
+        defer { checkingStandbyAccess = false }
+        if !camera.authorized {
+            // After a denial, wait for the user to grant access in Settings.
+            guard !standbyCameraDenied else { return false }
+            diagnostic(.camera, "Standby waiting for camera permission")
+            let allowed = await camera.requestAccess()
+            guard generation == token else { return false }
+            guard allowed else {
+                standbyCameraDenied = true
+                diagnostic(.camera, "Standby unavailable · Camera permission denied")
+                return false
+            }
+        }
+        standbyCameraDenied = false
+        if soundEnabled && !remote.microphoneAuthorized {
+            _ = await checkMicrophone()
+        }
+        return generation == token
+    }
+
     // Only an already saved camera layout may bypass the editor. Restoring
     // standby never opens a device or presents a permission prompt.
     func restoreStandby(requested: Bool = false) {
         guard phase == .idle, !paused, canPrepare, hasSavedView, camera.authorized,
               requested || !defaults.bool(forKey: "standbyDisabled"), let key = layouts.lastKey,
-              let timing = selectedTiming, let layout = layouts.lastLayout() else { return }
+              let layout = layouts.lastLayout() else { return }
+        standbyCameraDenied = false
         if requested { approveStandby() }
         let pairing = standbyPairing
         if let standby, standby.pairing == pairing { return }
         applyLayout(layout)
-        enterStandby(Standby(pairing: pairing, timing: timing, cameraKey: key, areas: layout.areas))
-    }
-
-    private func updateStandbyTiming() {
-        guard phase == .idle, !paused, let grant = standby, let timing = selectedTiming else { return }
-        standby = Standby(pairing: grant.pairing, timing: timing, cameraKey: grant.cameraKey, areas: grant.areas)
-        timer = timing.limit
-        countdown = timer?.remaining() ?? 0
+        enterStandby(Standby(pairing: pairing, cameraKey: key, areas: layout.areas))
     }
 
     func disableStandby() {
@@ -471,11 +500,11 @@ import CouchWatch
     }
 
     func enableStandby() async {
-        guard await canBeginLocally(), let key, let timing = selectedTiming else { return }
+        guard await canBeginLocally(), let key else { return }
         trimAreaNames()
         if !WatchArea.valid(areas) { applyLayout(layouts.layout(for: key, accent: accentRGB)) }
         savePreparedAreas()
-        let grant = Standby(pairing: remote.access?.pairing?.id, timing: timing,
+        let grant = Standby(pairing: remote.access?.pairing?.id,
                             cameraKey: key, areas: areas)
         releaseCamera()
         approveStandby()
@@ -485,7 +514,7 @@ import CouchWatch
     private func enterStandby(_ grant: Standby) {
         remoteStartPairing = grant.pairing
         standby = grant
-        timer = grant.timing.limit
+        timer = grant.limit
         countdown = timer?.remaining() ?? 0
         error = nil
         if let pairing = grant.pairing, activity == nil {
@@ -496,13 +525,15 @@ import CouchWatch
         diagnostic(.camera, "Standby enabled · Camera off")
     }
 
-    func startOnMac() async {
-        guard phase == .idle, !paused, canPrepare, hasSavedView else { return }
+    func startOnMac(_ length: SessionLength? = nil) async {
+        let choice = length ?? .minutes(minutes)
+        guard phase == .idle, !paused, canPrepare, hasSavedView, let limit = choice.timer() else { return }
         if soundEnabled, !(await checkMicrophone()) { return }
         guard phase == .idle, !paused, canPrepare, let key = layouts.lastKey,
-              let layout = layouts.lastLayout(), let timing = selectedTiming else { return }
+              let layout = layouts.lastLayout(), limit.remaining() > 0 else { return }
+        if case .minutes(let value) = choice { minutes = value }
         remoteStartPairing = nil
-        standby = Standby(pairing: nil, timing: timing, cameraKey: key, areas: layout.areas)
+        standby = Standby(pairing: nil, limit: limit, cameraKey: key, areas: layout.areas)
         beginPreparation()
     }
 
@@ -542,15 +573,21 @@ import CouchWatch
         guard let grant = standby, grant.pairing != nil else { return }
         if startingApprovedWatch {
             releaseCamera()
-            timer = grant.timing.limit
+            timer = grant.limit
             countdown = timer?.remaining() ?? 0
         }
         standby?.pairing = nil
     }
 
-    func startFromPhone() -> Bool {
+    func startFromPhone(_ length: SessionLength? = nil) -> Bool {
         guard phase == .idle, canPrepare, let grant = standby, !grant.expired,
               let pairing = grant.pairing, pairing == remote.access?.pairing?.id, !remote.reconnecting else { return false }
+        if paused {
+            guard length == nil, grant.limit != nil else { return false }
+        } else {
+            guard let limit = length?.timer() else { return false }
+            standby?.limit = limit
+        }
         // The phase change rejects duplicate starts while the camera warms up.
         beginPreparation()
         return true
@@ -575,7 +612,7 @@ import CouchWatch
         if paused {
             // Canceling a resume leaves the original watch paused.
             releaseCamera()
-            timer = grant.timing.limit
+            timer = grant.limit
             countdown = timer?.remaining() ?? 0
         } else {
             stop()
@@ -587,7 +624,7 @@ import CouchWatch
         error = nil
         diagnostic(.camera, "Preparing camera")
         phase = .preparing
-        timer = WatchTimer(seconds: min(120, Double(standby?.timing.limit?.remaining() ?? 120)))
+        timer = WatchTimer(seconds: min(120, Double(standby?.limit?.remaining() ?? 120)))
         countdown = timer?.remaining() ?? 0
         latest = VisitObservation()
         let token = generation
@@ -602,6 +639,7 @@ import CouchWatch
                 error = "Allow CouchWatch in System Settings → Privacy & Security → Camera."
                 return
             }
+            standbyCameraDenied = false
             // Ask locally in camera → microphone order. A denied mic still allows
             // the preview so the user can turn off sound and start a silent watch.
             if !startingApprovedWatch && soundEnabled {
@@ -625,7 +663,7 @@ import CouchWatch
     }
 
     private func receive(_ frame: Frame) throws {
-        guard let timer, timer.remaining() > 0 else {
+        guard let timer, timer.remaining() > 0, standby?.expired != true else {
             expire()
             return
         }
@@ -643,8 +681,7 @@ import CouchWatch
             let name = "seat.\(frame.cameraID).\(frame.image.width)x\(frame.image.height)"
             key = name
             if let grant = standby {
-                guard grant.cameraKey == name, grant.pairing == nil || grant.pairing == remote.access?.pairing?.id,
-                      !grant.expired else {
+                guard grant.cameraKey == name, grant.pairing == nil || grant.pairing == remote.access?.pairing?.id else {
                     stop()
                     hasSavedView = false
                     error = "The camera or resolution changed. Prepare the camera again to check the areas."
@@ -658,9 +695,9 @@ import CouchWatch
             drawing = false
         }
         image = frame.image
-        if let grant = standby {
-            // Commit the watch only after the approved camera delivers a fresh frame.
-            startWatch(limit: grant.timing.sessionTimer())
+        if let limit = standby?.limit {
+            // Validate the frame before saving history, but count warm-up against the chosen duration.
+            startWatch(limit)
             if phase != .armed {
                 stop()
                 error = error ?? "Couldn’t start the watch. Prepare the camera again."
@@ -727,12 +764,14 @@ import CouchWatch
         }
     }
 
-    func arm() async {
-        guard await canBeginLocally() else { return }
-        startWatch()
+    func arm(_ length: SessionLength? = nil) async {
+        let choice = length ?? .minutes(minutes)
+        guard let limit = choice.timer(), await canBeginLocally(), limit.remaining() > 0 else { return }
+        if case .minutes(let value) = choice { minutes = value }
+        startWatch(limit)
     }
 
-    private func startWatch(limit: WatchTimer? = nil) {
+    private func startWatch(_ watchTimer: WatchTimer) {
         guard phase == .preparing, ready, let history,
               timer?.remaining() ?? 0 > 0, lastUpdate.duration(to:.now) < .seconds(3) else { return }
         if !WatchArea.valid(areas) { areas = [.couch] }
@@ -740,23 +779,17 @@ import CouchWatch
         let now = Date()
         let resuming = paused
         var watch = session ?? WatchSession(start: now, areas: areas)
-        guard let seconds = watchLength(at: now) else { return }
-        let watchTimer = limit ?? WatchTimer(seconds: seconds)
         guard watchTimer.remaining() > 0 else { return }
         do {
             if resuming {
-                guard limit != nil else { return }
                 watch.resume(at: now)
                 try history.record([], session: watch.id, at: now, pauses: watch.pauses)
             } else {
                 try history.begin(watch)
             }
         } catch { self.error = error.localizedDescription; return }
-        if limit == nil { savePreparedAreas() }
-        if !resuming {
-            if remoteStartPairing == nil { approveStandby() }
-            sessionTiming = standby?.timing ?? (stopAt == nil ? .duration(minutes: minutes) : .deadline(watchTimer))
-        }
+        if standby == nil { savePreparedAreas() }
+        if !resuming, remoteStartPairing == nil { approveStandby() }
         // A phone can resume a Mac session without changing its original owner.
         // resumeOnMac clears the grant pairing for locally owned sessions.
         localDisplayControl = remoteStartPairing == nil && standby?.pairing == nil
@@ -781,7 +814,6 @@ import CouchWatch
         updateDogSoundSource()
         latest = VisitObservation(assessment: .watching)
         timer = watchTimer
-        stopAt = nil
         countdown = timer?.remaining() ?? 0
         activity = activity ?? ProcessInfo.processInfo.beginActivity(options:[.idleSystemSleepDisabled,.userInitiated],
                                                               reason:"Keeping CouchWatch available for check-ins")
@@ -790,7 +822,6 @@ import CouchWatch
         guard canExtend else { return }
         diagnostic(.camera, "Watch extended")
         timer?.extend()
-        if case .deadline = sessionTiming, let timer { sessionTiming = .deadline(timer) }
         tick()
     }
     @discardableResult func pauseFromPhone() -> Bool {
@@ -805,7 +836,7 @@ import CouchWatch
         let now = Date()
         // Bind resume to the current pairing and keep the session's existing deadline.
         let grant = Standby(pairing: remoteStartPairing ?? standbyPairing,
-                            timing: .deadline(timer), cameraKey: key, areas: layout)
+                            limit: timer, cameraKey: key, areas: layout)
         releaseCamera()
         standby = grant
         countdown = timer.remaining()
@@ -845,26 +876,12 @@ import CouchWatch
         drawing = false
     }
 
-    // A paused session keeps its deadline. A new session reuses the original
-    // duration or the explicit end time, with a new one-use standby token.
-    var nextSessionTiming: Standby.Timing? {
-        guard phase == .armed || (paused && phase == .idle),
-              let pairing = remote.access?.pairing?.id, !remote.reconnecting,
-              remoteStartPairing == nil || remoteStartPairing == pairing,
-              !paused || standby?.pairing == pairing,
-              !requestingSound, history != nil, let timer, timer.remaining() > 0 else { return nil }
-        return sessionTiming
-    }
-
     @discardableResult func endAndReturnToStandby() -> Bool {
         guard phase == .armed || (paused && phase == .idle),
               let cameraKey = standby?.cameraKey ?? key, let session else { return false }
         let pairing = standbyPairing
         let samePhone = remoteStartPairing == nil || remoteStartPairing == pairing
-        let timing = sessionTiming ?? .duration(minutes: minutes)
-        let next = Standby(pairing: samePhone ? pairing : nil,
-                           timing: timing.limit?.remaining() == 0 ? .duration(minutes: minutes) : timing,
-                           cameraKey: cameraKey, areas: session.areas)
+        let next = Standby(pairing: samePhone ? pairing : nil, cameraKey: cameraKey, areas: session.areas)
         finish(stalled: false, next: next)
         return standby?.token == next.token
     }
@@ -875,9 +892,10 @@ import CouchWatch
             endAndReturnToStandby()
         } else if phase == .preparing && !startingApprovedWatch {
             cancelPreparation()
+        } else if startingApprovedWatch {
+            cancelStart()
         } else {
             stop()
-            if let stopAt, stopAt <= Date() { self.stopAt = nil }
         }
     }
 
@@ -897,7 +915,6 @@ import CouchWatch
         timer = nil
         defer {
             session = nil
-            sessionTiming = nil
             tracker = nil
             // Keep phone overrides through standby without overwriting Mac defaults.
             if standby == nil {
@@ -916,7 +933,6 @@ import CouchWatch
             retrySessionSave()
         }
         if saveIssue == nil, let next, !next.expired {
-            stopAt = next.timing.limit.map { Date().addingTimeInterval(Double($0.remaining())) }
             enterStandby(next)
         }
     }
@@ -989,7 +1005,7 @@ import CouchWatch
             audio?.finishClips()
         }
         let now = Date()
-        // Duration-based standby has no running timer, but still requires the same pairing.
+        // Waiting for a start has no timer, but still requires the same pairing.
         if let grant = standby, grant.pairing != nil && grant.pairing != remote.access?.pairing?.id {
             stop()
         } else if let grant = standby, grant.expired {

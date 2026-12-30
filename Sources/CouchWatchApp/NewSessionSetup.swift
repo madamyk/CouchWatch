@@ -1,20 +1,15 @@
 import SwiftUI
+import CouchWatch
 
 struct NewSessionSetup: View {
     @Environment(\.dogPalette) private var palette
     @ObservedObject var monitor: Monitor
-    let chooseStopTime: () -> Void
+    let chooseDuration: () -> Void
 
     var body: some View {
         VStack(spacing: 20) {
             if monitor.canTrack {
                 HStack(spacing: 22) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Duration").font(.headline)
-                        WatchDurationMenu(monitor: monitor, expanded: true, chooseStopTime: chooseStopTime)
-                    }
-                    .frame(width: 158)
-                    Divider()
                     VisitTrackingSettings(monitor: monitor, mode: .live)
                     Divider()
                     VStack(spacing: 10) {
@@ -32,13 +27,11 @@ struct NewSessionSetup: View {
                 }
                 HStack(spacing: 12) {
                     if monitor.hasSavedView {
-                        Button {
-                            Task { await monitor.startOnMac() }
-                        } label: {
+                        Button(action: chooseDuration) {
                             Label("Start monitoring", systemImage: "play.fill").frame(width: 180)
                         }
                         .buttonStyle(PrimaryButtonStyle(.primary))
-                        .disabled(!monitor.canPrepare || monitor.watchLength(at: Date()) == nil)
+                        .disabled(!monitor.canPrepare)
                         Button(action: monitor.prepare) {
                             Label("Edit camera view", systemImage: "viewfinder").frame(width: 160)
                         }
@@ -62,6 +55,96 @@ struct NewSessionSetup: View {
                 .buttonStyle(PrimaryButtonStyle(.primary))
             }
         }
-        .frame(maxWidth: 820)
+        .frame(maxWidth: 620)
+    }
+}
+
+struct SessionDurationPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dogPalette) private var palette
+    @ObservedObject var monitor: Monitor
+    @State private var minutes: Int
+    @State private var useClock = false
+    @State private var hour: Int
+    @State private var minute: Int
+    let start: (Monitor.SessionLength) -> Void
+
+    init(monitor: Monitor, start: @escaping (Monitor.SessionLength) -> Void) {
+        self.monitor = monitor
+        self.start = start
+        _minutes = State(initialValue: monitor.minutes)
+        let end = Date().addingTimeInterval(Double(monitor.minutes * 60))
+        let parts = WatchTimer.calendar.dateComponents([.hour, .minute], from: end)
+        _hour = State(initialValue: parts.hour ?? 0)
+        _minute = State(initialValue: parts.minute ?? 0)
+    }
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Label("Session duration", systemImage: "clock")
+                .font(.system(size: 21, weight: .bold, design: .rounded))
+            Picker("Session duration", selection: $useClock) {
+                Text("Duration").tag(false)
+                Text("Until…").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().controlSize(.large)
+            if useClock {
+                HStack(spacing: 8) {
+                    Picker("Hour", selection: $hour) {
+                        ForEach(0..<24, id: \.self) { Text(String(format: "%02d", $0)).tag($0) }
+                    }
+                    Text(":").font(.title2)
+                    Picker("Minute", selection: $minute) {
+                        ForEach(0..<60, id: \.self) { Text(String(format: "%02d", $0)).tag($0) }
+                    }
+                }
+                .labelsHidden().controlSize(.large).monospacedDigit()
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
+                    ForEach(Monitor.durations, id: \.self) { value in
+                        Button { minutes = value } label: {
+                            Text(value < 60 ? "\(value) min" : value == 60 ? "1 hour" : "\(value / 60) hours")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(minutes == value ? .primary : .neutral))
+                        .accessibilityAddTraits(minutes == value ? .isSelected : [])
+                    }
+                }
+            }
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let now = context.date
+                let end = useClock ? WatchTimer.nextStop(hour: hour, minute: minute, after: now)
+                    : now.addingTimeInterval(Double(minutes * 60))
+                VStack(spacing: 24) {
+                    if let end {
+                        let day = WatchTimer.calendar.isDate(now, inSameDayAs: end) ? "today" : "tomorrow"
+                        Text("Ends \(day) at \(end.warsaw) · Warsaw time").foregroundStyle(.secondary)
+                        if monitor.trackingEnabled && end.timeIntervalSince(now) <= Double(monitor.detectionInterval.rawValue) {
+                            Text("Too little time for two visit checks.").foregroundStyle(.orange)
+                        }
+                    } else {
+                        Text("Choose a Warsaw time within the next six hours.").foregroundStyle(.orange)
+                    }
+                    HStack(spacing: 12) {
+                        Button { dismiss() } label: {
+                            Text("Cancel").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(.neutral))
+                        .keyboardShortcut(.cancelAction)
+                        Button {
+                            if let end { start(useClock ? .until(end) : .minutes(minutes)) }
+                        } label: {
+                            Label("Start", systemImage: "play.fill").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(.primary))
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(end == nil || !monitor.canPrepare || monitor.startingApprovedWatch ||
+                                  (monitor.phase == .preparing && (!monitor.ready || !monitor.fresh)))
+                    }
+                }
+            }
+        }
+        .padding(32).frame(width: 432)
+        .background(palette.surface)
     }
 }

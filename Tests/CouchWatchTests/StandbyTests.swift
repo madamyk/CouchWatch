@@ -10,6 +10,114 @@ import CouchWatch
         await camera.send(image, detection: camera.id)
     }
 
+    func testRebuiltAppRequestsPermissionsLocallyWithoutStartingCapture() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "detectBarks")
+        AreaLayoutStore(defaults: defaults).save([.couch], for: "seat.test.48x32")
+        let camera = SimulatedCamera()
+        camera.authorized = false
+        camera.grantAccessOnRequest = true
+        let source = SimulatedSounds()
+        var microphoneChecks = 0
+        let remote = Remote(access: Access(host: "mac.test.ts.net", login: "owner"), defaults: defaults,
+                            checkAudioAuthorization: { microphoneChecks > 0 })
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera,
+                              remote: remote, requestMicrophone: {
+            XCTAssertTrue(camera.authorized)
+            XCTAssertNil(camera.receive)
+            microphoneChecks += 1
+            return true
+        }, makeDogSoundSource: { source })
+        defer { monitor.stop() }
+        remote.issueCode()
+        let code = try XCTUnwrap(remote.access?.code)
+        let request = "POST /pair HTTP/1.1\r\nHost: mac.test.ts.net\r\nOrigin: https://mac.test.ts.net\r\nTailscale-User-Login: owner\r\nX-Pair-Code: \(code)\r\n\r\n"
+        XCTAssertEqual(remote.respond(try XCTUnwrap(Request(Data(request.utf8)))).status, 204)
+        XCTAssertFalse(monitor.startFromPhone(.minutes(15)))
+        XCTAssertNil(monitor.standby)
+        XCTAssertEqual(camera.accessRequests, 0)
+        XCTAssertEqual(microphoneChecks, 0)
+        await monitor.restoreStandbyOnMac()
+        XCTAssertNotNil(monitor.standby?.pairing)
+        XCTAssertEqual(monitor.standby?.pairing, remote.access?.pairing?.id)
+        XCTAssertFalse(monitor.standbyCameraDenied)
+        XCTAssertTrue(monitor.canPrepare)
+        await monitor.restoreStandbyOnMac()
+        XCTAssertEqual(camera.accessRequests, 1)
+        XCTAssertEqual(microphoneChecks, 1)
+        XCTAssertNil(camera.receive)
+        XCTAssertEqual(source.starts, 0)
+        XCTAssertTrue(monitor.sessions.isEmpty)
+        XCTAssertTrue(monitor.startFromPhone(.minutes(15)))
+    }
+
+    func testStandbyExplainsDeniedCameraAndRecoversAfterSettingsChange() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        camera.authorized = false
+        func launch() throws -> Monitor {
+            try Monitor(defaults: defaults, history: History(path: ":memory:"), camera: camera,
+                        requestMicrophone: { XCTFail("Unexpected microphone request"); return false })
+        }
+        let fresh = try launch()
+        await fresh.restoreStandbyOnMac()
+        XCTAssertEqual(camera.accessRequests, 0)
+        AreaLayoutStore(defaults: defaults).save([.couch], for: "seat.test.48x32")
+        let monitor = try launch()
+        defer { monitor.stop() }
+        await monitor.restoreStandbyOnMac()
+        XCTAssertNil(monitor.standby)
+        XCTAssertTrue(monitor.standbyCameraDenied)
+        XCTAssertFalse(monitor.checkingStandbyAccess)
+        XCTAssertNil(camera.receive)
+        await monitor.restoreStandbyOnMac()
+        XCTAssertEqual(camera.accessRequests, 1)
+        camera.authorized = true
+        await monitor.restoreStandbyOnMac()
+        XCTAssertFalse(monitor.standbyCameraDenied)
+        XCTAssertNotNil(monitor.standby)
+        XCTAssertNil(camera.receive)
+        monitor.disableStandby()
+        camera.authorized = false
+        await monitor.restoreStandbyOnMac()
+        XCTAssertEqual(camera.accessRequests, 1)
+        XCTAssertNil(monitor.standby)
+    }
+
+    func testMacChoosesLengthOnlyAtStartAndForgetsTheDeadlineAfterEnding() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        defer { monitor.stop() }
+        try await camera.preparePreview(monitor)
+        let image = try XCTUnwrap(monitor.image)
+        await monitor.enableStandby()
+        let token = try XCTUnwrap(monitor.standby?.token)
+        await monitor.startOnMac(.until(.distantPast))
+        await monitor.startOnMac(.minutes(361))
+        XCTAssertEqual(monitor.standby?.token, token)
+        XCTAssertNil(camera.receive)
+        await monitor.startOnMac(.minutes(60))
+        try await startCamera(camera, image: image)
+        XCTAssertEqual(monitor.countdown, 3600)
+        XCTAssertTrue(monitor.endAndReturnToStandby())
+        XCTAssertNil(monitor.standby?.limit)
+        await monitor.startOnMac(.until(Date().addingTimeInterval(180)))
+        try await startCamera(camera, image: image)
+        XCTAssertEqual(monitor.countdown, 180)
+        XCTAssertTrue(monitor.endAndReturnToStandby())
+        XCTAssertEqual(monitor.minutes, 60)
+        XCTAssertEqual(monitor.countdown, 0)
+        XCTAssertNil(monitor.standby?.limit)
+        XCTAssertNil(defaults.object(forKey: "pendingStopAt"))
+    }
+
     func testSavedViewStartsLocallyAndEditingIsOptional() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -27,7 +135,7 @@ import CouchWatch
         await monitor.enableStandby()
         XCTAssertTrue(monitor.hasSavedView)
         XCTAssertNil(camera.receive)
-        XCTAssertFalse(monitor.startFromPhone())
+        XCTAssertFalse(monitor.startFromPhone(.minutes(15)))
         try await camera.preparePreview(monitor)
         monitor.areas[0].name = "Unsaved"
         monitor.cancelPreparation()
@@ -99,14 +207,10 @@ import CouchWatch
         XCTAssertFalse(restored.soundListening)
         XCTAssertEqual(restored.standby?.pairing, access.pairing?.id)
         XCTAssertNotEqual(restored.standby?.token, token)
-        let oldToken = restored.standby?.token
-        restored.minutes = 30
-        XCTAssertNotEqual(restored.standby?.token, oldToken)
-        XCTAssertEqual(restored.standby?.timing.sessionTimer().remaining(), 1800)
-        restored.stopAt = Date().addingTimeInterval(0.5)
+        XCTAssertNil(restored.standby?.limit)
         let activeToken = restored.standby?.token
-        XCTAssertTrue(restored.startFromPhone())
-        XCTAssertFalse(restored.startFromPhone())
+        XCTAssertTrue(restored.startFromPhone(.until(Date().addingTimeInterval(0.5))))
+        XCTAssertFalse(restored.startFromPhone(.minutes(15)))
         try await startCamera(camera, image: image)
         XCTAssertTrue(restored.remoteWatch)
         XCTAssertEqual(restored.sessions.first?.areas.first?.name, "Sofa")
@@ -115,14 +219,17 @@ import CouchWatch
         XCTAssertNil(camera.receive)
         XCTAssertNotNil(restored.sessions.first?.end)
         XCTAssertNotEqual(restored.standby?.token, activeToken)
-        XCTAssertEqual(restored.standby?.timing.sessionTimer().remaining(), 1800)
-        XCTAssertNil(restored.stopAt)
-        XCTAssertTrue(restored.startFromPhone())
+        XCTAssertNil(restored.standby?.limit)
+        XCTAssertTrue(restored.startFromPhone(.minutes(30)))
+        let confirmed = try XCTUnwrap(restored.standby?.limit)
+        try await Task.sleep(for: .milliseconds(1100))
         try await startCamera(camera, image: image)
+        XCTAssertLessThan(restored.countdown, 1800)
+        XCTAssertEqual(restored.countdown, confirmed.remaining(), accuracy: 1)
         XCTAssertEqual(restored.sessions.count, 2)
         XCTAssertTrue(restored.endAndReturnToStandby())
         restored.disableStandby()
-        XCTAssertFalse(restored.startFromPhone())
+        XCTAssertFalse(restored.startFromPhone(.minutes(15)))
         XCTAssertNil(launch().standby)
         restored.restoreStandby(requested: true)
         restored.stop()
@@ -132,10 +239,10 @@ import CouchWatch
         XCTAssertEqual(access.pair(try XCTUnwrap(Request(Data(replacement.utf8)))).status, 204)
         let changed = launch()
         defer { changed.stop() }
-        XCTAssertFalse(changed.startFromPhone())
+        XCTAssertFalse(changed.startFromPhone(.minutes(15)))
         XCTAssertNil(changed.standby?.pairing)
         changed.restoreStandby(requested: true)
         XCTAssertEqual(changed.standby?.pairing, access.pairing?.id)
-        XCTAssertTrue(changed.startFromPhone())
+        XCTAssertTrue(changed.startFromPhone(.minutes(15)))
     }
 }

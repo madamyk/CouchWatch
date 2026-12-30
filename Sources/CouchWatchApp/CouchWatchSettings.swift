@@ -40,6 +40,7 @@ import CouchWatch
 }
 
 struct CouchWatchSettings: View {
+    @EnvironmentObject private var updates: SoftwareUpdates
     @Environment(\.dogPalette) private var palette
     @ObservedObject var monitor: Monitor
     @AppStorage("hideDockIcon") private var hidden = false
@@ -173,6 +174,30 @@ struct CouchWatchSettings: View {
             hint("The paw menu stays available in the menu bar.")
         }
         DisplaySettings(monitor: monitor)
+        if updates.enabled {
+            Divider()
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Software updates").font(.headline)
+                SettingsGroup {
+                    SettingsToggle(title: "Check automatically", symbol: "arrow.triangle.2.circlepath",
+                                   isOn: Binding(get: { updates.automaticChecks }, set: updates.setAutomaticChecks))
+                    Divider().padding(.leading, 28)
+                    SettingsToggle(title: "Download and install on quit", symbol: "arrow.down.circle",
+                                   isOn: Binding(get: { updates.automaticChecks && updates.automaticDownloads },
+                                                 set: updates.setAutomaticDownloads))
+                        .disabled(!updates.automaticChecks)
+                }
+                HStack {
+                    Button(updates.actionTitle, action: updates.check)
+                        .disabled(!updates.canCheck || !monitor.canRestartForUpdate)
+                    Spacer()
+                    Link("Release notes", destination: URL(string: "https://github.com/madamyk/CouchWatch/releases")!)
+                }
+                hint(monitor.canRestartForUpdate
+                     ? "CouchWatch checks GitHub for signed updates when automatic checks are on."
+                     : "Updates can download in the background. Restart is available after setup or monitoring ends and your session is saved.")
+            }
+        }
     }
 
     @ViewBuilder private var monitoring: some View {
@@ -289,11 +314,6 @@ struct VisitTrackingSettings: View {
                         .font(.callout).foregroundStyle(.secondary)
                         .help("Two checks confirm arrival and three confirm departure. Longer intervals can miss short visits.")
                 }
-            }
-            if monitor.trackingEnabled && (monitor.watchLength(at: Date()) ?? 0) <= Double(monitor.detectionInterval.rawValue)
-                && monitor.phase != .armed && monitor.standby == nil {
-                Text("Choose a longer watch or shorter interval to allow two checks.")
-                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
