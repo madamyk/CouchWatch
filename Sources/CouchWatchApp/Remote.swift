@@ -61,11 +61,28 @@ extension Monitor: RemoteWatch {}
 
     private let makeView: (() -> LiveCapture)?
     private let defaults: UserDefaults
-    @Published var liveSoundEnabled: Bool {
+    enum LiveSound: String { case detection, always, off }
+    @Published var liveSound: LiveSound {
         didSet {
-            defaults.set(liveSoundEnabled, forKey: "liveSoundEnabled")
-            if !liveSoundEnabled { endLive() }
+            defaults.set(liveSound.rawValue, forKey: "liveSound")
+            updateLiveSound()
         }
+    }
+
+    var audioSource: LiveCapture.AudioSource {
+        guard liveSound != .off, microphoneAuthorized else { return .none }
+        if startController?.soundListening == true { return .detector }
+        return liveSound == .always ? .microphone : .none
+    }
+
+    // Audio and video share a start time. If a new source is needed, let
+    // the visible player request a fresh lease and start both tracks muted.
+    private(set) var restartForAudio = false
+    func updateLiveSound() {
+        guard let live else { return }
+        let desired = audioSource
+        if live.source != desired { live.disableAudio() }
+        restartForAudio = desired != .none && (live.source != desired || live.audioDisabled)
     }
 
     private let pairings: PairingStore?
@@ -88,9 +105,11 @@ extension Monitor: RemoteWatch {}
          checkAudioAuthorization: @escaping () -> Bool = { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
          makeView: (() -> LiveCapture)? = nil) {
         self.checkAudioAuthorization = checkAudioAuthorization
-        // Local classification permission never authorizes sending audio to the phone.
         self.defaults = defaults
-        liveSoundEnabled = defaults.bool(forKey: "liveSoundEnabled")
+        // Honor explicit choices made with the original on/off switch.
+        let previous = defaults.object(forKey: "liveSoundEnabled") as? Bool
+        liveSound = defaults.string(forKey: "liveSound").flatMap(LiveSound.init(rawValue:))
+            ?? previous.map { $0 ? .always : .off } ?? .detection
         self.pairings = pairings
         self.resumeOnLaunch = pairings?.resumeOnLaunch ?? false
         self.makeServer = makeServer
@@ -111,7 +130,7 @@ extension Monitor: RemoteWatch {}
     }
 
     func requestSound() {
-        Task { liveSoundEnabled = await allowMicrophone() }
+        Task { _ = await allowMicrophone() }
     }
 
     func allowMicrophone() async -> Bool {
@@ -374,6 +393,7 @@ extension Monitor: RemoteWatch {}
         diagnostic(.connection, access?.csrf == nil ? "Dashboard ready · Waiting for pairing" : "Dashboard ready · Paired")
         listening = true
         starting = false
+        if access?.pairing != nil { startController?.restoreStandby() }
     }
 
     func issueCode() { access?.issue() }
@@ -442,7 +462,7 @@ extension Monitor: RemoteWatch {}
     private func startLive(on monitor: RemoteWatch) -> Response {
         guard monitor.fresh else { return Response(409) }
         endLive()
-        let view = makeView?() ?? LiveCapture(allowAudio: liveSoundEnabled)
+        let view = makeView?() ?? LiveCapture(source: audioSource)
         live = view
         diagnostic(.connection, "Live check requested")
         view.start()
@@ -456,6 +476,7 @@ extension Monitor: RemoteWatch {}
         live.stop()
         monitor?.stream(to: nil)
         self.live = nil
+        restartForAudio = false
         microphoneOn = false
     }
 
@@ -468,7 +489,10 @@ extension Monitor: RemoteWatch {}
         if access?.code != nil { access?.expire(now: now) }
         guard let live else { return }
         if !live.lease.valid() || monitor?.fresh != true || monitor?.phase != .armed { endLive() }
-        else if microphoneOn != live.hasSound { microphoneOn = live.hasSound }
+        else {
+            updateLiveSound()
+            if microphoneOn != live.hasSound { microphoneOn = live.hasSound }
+        }
     }
 
     func respond(_ request: Request) -> Response {
@@ -480,10 +504,12 @@ extension Monitor: RemoteWatch {}
             return response
         }
         if path == "/pair" {
+            let replacing = access?.pairing != nil
             let response = access?.pair(request) ?? Response(403)
             if response.status == 204, let pairing = access?.pairing {
                 push.reset()
                 startController?.revokeRemoteStart()
+                if !replacing { startController?.restoreStandby() }
                 savePairing(pairing)
                 clearContact()
                 endLive()
@@ -504,7 +530,10 @@ extension Monitor: RemoteWatch {}
                 if path == "/end" { endLive(); return Response(204) }
                 return Response(live.lease.renew(id) ? 204 : 410)
             default:
-                return actions.watch(request) { startLive(on: monitor) }
+                return actions.watch(request) {
+                    if let replacing = request.headers["x-replace-view"], live?.lease.id != replacing { return Response(410) }
+                    return startLive(on: monitor)
+                }
             }
         }
 

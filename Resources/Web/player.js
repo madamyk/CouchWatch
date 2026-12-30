@@ -43,7 +43,8 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
       if (active === view && !active.playing) $('playback').textContent = 'Waiting for a fresh frame…';
     } finally { active.loading = false; }
   }
-  $('watch').onclick = async () => {
+  $('watch').onclick = () => start();
+  async function start(replacing) {
     if (starting || view || document.hidden) return;
     notice();
     const token = invalidate();
@@ -53,7 +54,7 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     $('playback').textContent = 'Requesting live view…';
     $('mic').textContent = '';
     try {
-      const {id} = await (await request('/live', {})).json();
+      const {id} = await (await request('/live', replacing ? {'X-Replace-View':replacing} : {})).json();
       if (!isCurrent(token) || document.hidden) { release(id); return; }
       const active = view = {id, base:'/media/' + id + '/', playing:false};
       active.heartbeat = setInterval(async () => {
@@ -67,31 +68,46 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     } catch {
       if (isCurrent(token)) { end(); notice('Could not start live view.'); }
     }
-  };
+  }
+  function soundButton(active) {
+    $('sound').hidden = !active.audio;
+    $('sound').textContent = video.muted ? 'Unmute' : 'Mute';
+  }
   function updatePlayer(data) {
     const active = view;
+    if (data.restartForAudio && !data.fallback) {
+      end(false);
+      start(active.id);
+      return;
+    }
     active.fallback = data.fallback;
-    $('mic').textContent = data.audio ? 'Mac microphone on · Muting only silences this phone.' :
-      data.soundListening ? 'Video only · Mic used locally for dog sounds' : 'Microphone off · Video only';
+    $('mic').textContent = data.fallback ? 'Stills only · Live audio unavailable' :
+      data.audio && !active.videoOnly ? 'Room audio included · Muting only silences this iPhone.' :
+      data.liveSoundOff ? 'Live audio disabled on Mac · iPhone → Options → Sound for live checks' :
+      data.soundListening || active.videoOnly ? 'Live audio unavailable · Video only' :
+      'Video only · Turn on dog sound detection to hear the room.';
     if (data.fallback) {
-      if (active.loaded) { video.pause(); video.hidden = true; }
+      if (active.loaded) { video.muted = true; video.pause(); video.hidden = true; }
       active.playing = false;
       $('sound').hidden = true;
       still(active);
       return;
     }
     if (!data.ready) return;
-    if (active.loaded && active.audio === data.audio) return;
+    const audio = !!data.audio && !active.videoOnly;
+    if (active.loaded && active.audio === audio) return;
+    load(active, audio);
+  }
+  function load(active, audio) {
     active.loaded = true;
-    active.audio = data.audio;
+    active.audio = audio;
     active.playing = false;
     video.hidden = false;
     video.muted = true;
-    video.src = active.base + 'master.m3u8';
-    $('sound').hidden = !data.audio;
-    $('sound').textContent = 'Tap for sound';
+    video.src = active.base + (active.videoOnly ? 'video/index.m3u8' : 'master.m3u8');
+    soundButton(active);
     video.play().catch(() => {
-      if (active !== view) return;
+      if (active !== view || active.audio !== audio || active.fallback) return;
       $('sound').hidden = false;
       $('sound').textContent = 'Tap to play';
     });
@@ -107,16 +123,30 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
   };
   video.onerror = () => {
     if (!view || view.fallback) return;
+    if (view.audio) {
+      view.videoOnly = true;
+      $('mic').textContent = 'Live audio unavailable · Video only';
+      load(view, false);
+      return;
+    }
     end();
     notice('Video playback failed. Check your connection and try again in Safari.');
   };
   $('sound').onclick = async () => {
-    video.muted = view?.audio ? !video.muted : true;
+    const active = view;
+    if (!active || active.fallback) return;
+    const audio = active.audio;
+    // Unmute synchronously in the iPhone tap handler.
+    video.muted = !audio || !video.muted;
     try {
       await video.play();
-      $('sound').hidden = !view?.audio;
-      $('sound').textContent = video.muted ? 'Tap for sound' : 'Mute';
-    } catch { notice('Playback is unavailable. Try restarting the live check.'); }
+      if (view === active && active.audio === audio && !active.fallback) soundButton(active);
+    } catch {
+      if (view !== active || active.audio !== audio || active.fallback) return;
+      video.muted = true;
+      $('sound').textContent = 'Tap to play';
+      notice('Playback is unavailable. Try restarting the live check.');
+    }
   };
 
   return {

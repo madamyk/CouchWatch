@@ -56,8 +56,13 @@ import CouchWatch
         source?.setEnabled(barks: barks, whimpersAndHowls: whimpersAndHowls)
     }
 
+    func stream(to view: LiveCapture?) {
+        source?.liveAudio.connect(view)
+    }
+
     func stop() {
         guard let source else { return }
+        source.liveAudio.connect(nil)
         self.source = nil
         listening = false
         finishClips(stopping: true)

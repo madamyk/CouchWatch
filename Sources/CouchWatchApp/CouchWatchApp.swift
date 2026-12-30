@@ -22,7 +22,7 @@ import CouchWatch
                     if monitor.canTrack { await monitor.remote.resumeIfRequested() }
                 }
                 .onAppear { delegate.showDashboard = { openWindow(id: "watch") } }
-                .onDisappear { if monitor.phase == .preparing && !monitor.startingApprovedWatch { monitor.stop() } }
+                .onDisappear { monitor.cancelPreparation() }
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in
                     monitor.stop()
                 }
@@ -56,23 +56,27 @@ import CouchWatch
             #if DEBUG
             Menu("Developer") { developerActions }
             #endif
-            if monitor.standby != nil {
-                if monitor.paused && monitor.phase == .idle {
-                    Button("Resume") { monitor.resumeOnMac() }.disabled(!monitor.canPrepare)
-                }
-                if monitor.paused {
-                    Button("End session…", action: requestSessionEnd)
-                } else {
-                    Button("End standby") { monitor.stop() }
-                }
-            } else if monitor.phase != .idle {
-                Text(monitor.phase == .armed ? "Watching until \(Date().addingTimeInterval(Double(monitor.countdown)).warsaw)" : "Setting up")
+            if monitor.phase == .armed || monitor.paused {
                 if monitor.phase == .armed {
                     Button("Pause") { monitor.pause() }
-                    Button("End session…", action: requestSessionEnd)
-                } else {
-                    Button("Cancel") { monitor.stop() }
+                } else if monitor.phase == .idle {
+                    Button("Resume") { monitor.resumeOnMac() }.disabled(!monitor.canPrepare)
                 }
+                Button("End session") { monitor.endAndReturnToStandby() }
+                    .disabled(monitor.phase == .preparing)
+            } else if monitor.phase == .preparing {
+                Button("Cancel") {
+                    if monitor.startingApprovedWatch { monitor.cancelStart() }
+                    else { monitor.cancelPreparation() }
+                }
+            } else if monitor.standby != nil {
+                Button("Start monitoring") { Task { await monitor.startOnMac() } }
+                if monitor.standby?.pairing == nil, monitor.remote.access?.pairing != nil {
+                    Button("Enable standby for paired iPhone") { monitor.restoreStandby(requested: true) }
+                }
+                Button("End standby") { monitor.disableStandby() }
+            } else if monitor.hasSavedView {
+                Button("Enable standby") { monitor.restoreStandby(requested: true) }
             }
             Divider()
             Button("Quit CouchWatch") { monitor.stop(); NSApp.terminate(nil) }
@@ -91,12 +95,6 @@ import CouchWatch
         Button("Show Logs…", action: showLogs)
     }
     #endif
-
-    private func requestSessionEnd() {
-        guard let request = monitor.endRequest else { return }
-        show(navigation.page)
-        navigation.endRequest = request
-    }
 
     private func showLogs() {
         openWindow(id: "watch")
@@ -142,20 +140,7 @@ enum TimelineSelection: Equatable {
     case time(Date)
 }
 
-struct SessionEndRequest: Identifiable, Equatable {
-    let id: String
-    let pairing: UUID?
-}
-
-extension Monitor {
-    var endRequest: SessionEndRequest? {
-        guard phase == .armed || paused else { return nil }
-        return SessionEndRequest(id: standby?.token ?? watchID, pairing: remote.access?.pairing?.id)
-    }
-}
-
 struct DashboardNavigation {
-    var endRequest: SessionEndRequest?
     var page: DashboardPage = .camera
     var session: UUID?
     var playhead: TimelineSelection?
@@ -176,13 +161,6 @@ struct Dashboard: View {
     @State private var phoneSetup = false
     @State private var remindBeforeStart = false
     @State private var choosingStopTime = false
-    private var standbyHint: String {
-        PhoneSetupProgress(monitor.remote).readyForCheckIns
-            ? (monitor.stopAt == nil
-                ? "Keep the camera off until your paired iPhone starts the full session. Standby has no time limit."
-                : "Keep the camera off until your paired iPhone starts monitoring. The selected end time still applies.")
-            : "Set up your iPhone first to start a watch remotely."
-    }
     private var startHint: String {
         monitor.trackingEnabled ? "Track visits now until the selected end time." :
             "Start now without tracking visits or saving visit photos."
@@ -215,6 +193,7 @@ struct Dashboard: View {
         .background(palette.surface)
         .onChange(of: monitor.phase) { _, phase in
             if phase != .preparing { remindBeforeStart = false }
+            if phase == .armed || monitor.startingApprovedWatch { choosingStopTime = false }
             if phase == .preparing && !monitor.startingApprovedWatch { navigation.page = .camera }
             if phase == .armed {
                 navigation.session = nil
@@ -224,11 +203,8 @@ struct Dashboard: View {
         .frame(minWidth: 910, minHeight: 560)
         .sheet(isPresented: $choosingStopTime) {
             StopTimePicker(initial: monitor.stopAt ?? Date().addingTimeInterval(Double(monitor.minutes * 60))) {
-                monitor.stopAt = $0
+                if monitor.phase != .armed && !monitor.startingApprovedWatch && !monitor.paused { monitor.stopAt = $0 }
             }
-        }
-        .sheet(item: $navigation.endRequest) { request in
-            EndSessionSheet(monitor: monitor, request: request)
         }
         .sheet(isPresented: $phoneSetup) { PhoneSetup(remote: monitor.remote) }
         .alert("Microphone access needed", isPresented: $monitor.microphoneDenied) {
@@ -268,7 +244,7 @@ struct Dashboard: View {
     }
 
     private var cameraIdle: Bool {
-        monitor.phase == .idle && monitor.standby == nil
+        monitor.phase == .idle && !monitor.paused
     }
 
     private var preparing: Bool { monitor.phase == .preparing && !monitor.startingApprovedWatch }
@@ -322,8 +298,8 @@ struct Dashboard: View {
                         } else {
                             Image(systemName: "video.slash").font(.largeTitle).foregroundStyle(palette.accent)
                         }
-                        if !cameraIdle {
-                            Text(monitor.paused ? "Watch paused" : "Ready for your iPhone")
+                        if monitor.standby != nil {
+                            Text(monitor.paused ? "Watch paused" : "Standby")
                                 .font(.system(size: compact ? 24 : 28, weight: .bold, design: .rounded))
                                 .accessibilityAddTraits(.isHeader)
                             Text(restingHint).foregroundStyle(.secondary)
@@ -355,7 +331,8 @@ struct Dashboard: View {
             return monitor.standby?.pairing == nil ? "Camera and microphone off · Resume on this Mac." :
                 "Camera and microphone off · Resume here or on your iPhone."
         }
-        return "Camera and microphone off · Open the dashboard to start."
+        return monitor.standby?.pairing == nil ? "Camera and microphone off · Start on this Mac." :
+            "Camera and microphone off · Start here or on your iPhone."
     }
 
     private var header: some View {
@@ -369,8 +346,8 @@ struct Dashboard: View {
                     Text(monitor.header)
                         .lineLimit(1).minimumScaleFactor(0.78).help(monitor.header)
                         .font(.system(size: 20, weight: .bold, design: .rounded))
-                    if monitor.standby != nil {
-                        Text(monitor.startingApprovedWatch ? (monitor.paused ? "Resuming…" : "Starting from iPhone…") :
+                    if monitor.standby != nil && (!cameraIdle || navigation.page != .camera) {
+                        Text(monitor.startingApprovedWatch ? (monitor.paused ? "Resuming…" : "Starting camera…") :
                                 monitor.paused ? "Paused · " + monitor.timeLeft : "Standby")
                             .font(.callout.weight(.medium).monospacedDigit())
                     } else if monitor.phase != .idle {
@@ -397,9 +374,9 @@ struct Dashboard: View {
             HStack(spacing: 8) {
                 if navigation.page != .camera && !cameraIdle {
                     if preparing {
-                        Button("Cancel") { monitor.stop() }
+                        Button("Cancel") { monitor.cancelPreparation() }
                             .buttonStyle(PrimaryButtonStyle(.neutral, compact: true))
-                            .help("Turn off the camera and keep your settings.")
+                            .help("Keep your previous camera view and close the preview.")
                     } else {
                         sessionActions(compact: true)
                             .font(.callout)
@@ -476,33 +453,32 @@ struct Dashboard: View {
 
             Group {
                 Button {
+                    Task { await monitor.enableStandby() }
+                } label: {
+                    Label("Save and return to standby", systemImage: "checkmark")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PrimaryButtonStyle(.primary))
+                .help("Save the camera view and return to standby with the camera and microphone off.")
+
+                Button {
                     if PhoneSetupProgress(monitor.remote).readyForCheckIns { Task { await monitor.arm() } }
                     else { remindBeforeStart = true }
                 } label: {
                     Label(monitor.trackingEnabled ? "Start monitoring" : "Start camera", systemImage: "play.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(PrimaryButtonStyle(.primary))
-                .help(startHint)
-
-                Button {
-                    if PhoneSetupProgress(monitor.remote).readyForCheckIns { Task { await monitor.enableStandby() } }
-                    else { phoneSetup = true }
-                } label: {
-                    Label("Standby", systemImage: "iphone.radiowaves.left.and.right")
-                        .frame(maxWidth: .infinity)
-                }
                 .buttonStyle(PrimaryButtonStyle(.secondary))
-                .help(standbyHint)
+                .help(startHint)
             }
             .disabled(!monitor.ready || !monitor.fresh)
 
-            Button { monitor.stop() } label: {
+            Button { monitor.cancelPreparation() } label: {
                 Text("Cancel").frame(maxWidth: .infinity)
             }
             .buttonStyle(PrimaryButtonStyle(.neutral))
             .keyboardShortcut(.cancelAction)
-            .help("Turn off the camera and keep your settings.")
+            .help("Keep your previous camera view and close the preview.")
         }
     }
 
@@ -546,74 +522,15 @@ struct Dashboard: View {
             .help("Continue this session with the original end time.")
         }
 
-        let waiting = monitor.standby != nil && !monitor.paused
         Button(role: .destructive) {
-            if waiting { monitor.stop() }
-            else { navigation.endRequest = monitor.endRequest }
+            if monitor.phase == .preparing { monitor.cancelStart() }
+            else { monitor.endAndReturnToStandby() }
         } label: {
-            Label(waiting ? "End standby" : "End session", systemImage: "stop.fill")
+            Label(monitor.phase == .preparing ? "Cancel" : "End session", systemImage: "stop.fill")
                 .frame(maxWidth: compact ? nil : .infinity)
         }
         .buttonStyle(PrimaryButtonStyle(.secondary, compact: compact))
-        .help(waiting ? "Cancel the iPhone’s permission to start this watch." :
-              "Save the current session and choose whether to return to standby.")
-    }
-}
-
-struct EndSessionSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.dogPalette) private var palette
-    @ObservedObject var monitor: Monitor
-    let request: SessionEndRequest
-
-    private var explanation: String {
-        switch monitor.nextSessionTiming {
-        case .duration(let minutes):
-            return "Your paired iPhone can start a new \(elapsed(Double(minutes * 60))) session with the same settings. Standby has no time limit."
-        case .deadline(let timer):
-            let time = Date().addingTimeInterval(Double(timer.remaining())).warsaw
-            return "Your paired iPhone can start a new session with the same settings until \(time). Monitoring still ends at \(time)."
-        case nil:
-            return "Standby requires an available paired iPhone."
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 10) {
-            Text("End session?").font(.title2.bold())
-            Text("This session will be saved to Activity.")
-                .foregroundStyle(.secondary)
-            Button {
-                guard monitor.endRequest == request, monitor.endAndReturnToStandby() else { return }
-                dismiss()
-            } label: {
-                Label("Return to standby", systemImage: "iphone.radiowaves.left.and.right")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PrimaryButtonStyle(.primary))
-            .disabled(monitor.nextSessionTiming == nil || monitor.endRequest != request)
-            .help(explanation)
-            .accessibilityHint(Text(explanation))
-            .padding(.top, 6)
-            Button(role: .destructive) {
-                guard monitor.endRequest == request else { return }
-                monitor.stop()
-                dismiss()
-            } label: {
-                Label("Turn off", systemImage: "power").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PrimaryButtonStyle(.secondary))
-            .help("Turn off the camera and microphone. Starting again requires setup on this Mac.")
-            .accessibilityHint("Starting again requires setup on this Mac.")
-            Button("Cancel") { dismiss() }
-                .buttonStyle(.plain).keyboardShortcut(.cancelAction).padding(.top, 8)
-        }
-        .multilineTextAlignment(.center)
-        .padding(24).frame(width: 330)
-        .background(palette.surface)
-        .onChange(of: monitor.endRequest, initial: true) { _, current in
-            if current != request { dismiss() }
-        }
+        .help("Turn off the camera and microphone, save the session and return to standby.")
     }
 }
 

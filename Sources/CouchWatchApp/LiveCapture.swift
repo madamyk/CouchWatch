@@ -24,10 +24,32 @@ final class Lease {
     func revoke() { lock.withLock { deadline = min(deadline, .now) } }
 }
 
+/// The detector owns the microphone. Only forward new samples to the current
+/// live check, without holding the audio tap waiting for the UI or encoder.
+final class LiveAudioTap {
+    private let lock = NSLock()
+    private weak var target: LiveCapture?
+
+    func connect(_ view: LiveCapture?) {
+        lock.withLock { target = view?.source == .detector ? view : nil }
+    }
+
+    func offer(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime) {
+        guard lock.try() else { return }
+        let view = target
+        lock.unlock()
+        guard let view, time.isHostTimeValid else { return }
+        view.offerAudio(buffer, at: CMClockMakeHostTimeFromSystemUnits(time.hostTime))
+    }
+}
+
 final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    enum AudioSource { case none, detector, microphone }
+    let source: AudioSource
     let lease = Lease()
     private let queue = DispatchQueue(label: "CouchWatch.live", qos: .userInitiated)
     private let pending = DispatchSemaphore(value: 1)
+    private let pendingAudio = DispatchSemaphore(value: 4)
     private let video = StreamWriter(audio: false)
     private let audio: StreamWriter?
     private var microphone: AVCaptureSession?
@@ -36,14 +58,18 @@ final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate 
     private var started = false
     private let state = NSLock()
     private var micActive = false
+    private var disabled = false
     private var videoFailed = false
 
-    init(allowAudio: Bool = true) {
-        audio = allowAudio && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized ? StreamWriter(audio: true) : nil
+    init(source: AudioSource = .none) {
+        self.source = source
+        audio = source == .none ? nil : StreamWriter(audio: true)
+        micActive = source == .detector && audio != nil
         super.init()
     }
 
-    var hasSound: Bool { state.withLock { micActive } }
+    var audioDisabled: Bool { state.withLock { disabled } }
+    var hasSound: Bool { state.withLock { micActive && !disabled } }
     var fallback: Bool { state.withLock { videoFailed } }
 
     func start() {
@@ -54,12 +80,13 @@ final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate 
             timer.setEventHandler { [weak self] in self?.check() }
             self.watchdog = timer
             timer.resume()
-            if self.video != nil && self.audio != nil { self.openMicrophone() }
+            if self.source == .microphone, self.video != nil, self.audio != nil { self.openMicrophone() }
         }
     }
 
     private func openMicrophone() {
-        guard let device = AVCaptureDevice.default(for: .audio),
+        guard !audioDisabled, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              let device = AVCaptureDevice.default(for: .audio),
               let input = try? AVCaptureDeviceInput(device: device) else { return }
         let session = AVCaptureSession()
         let output = AVCaptureAudioDataOutput()
@@ -77,9 +104,34 @@ final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate 
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        guard lease.valid(), let mic = microphone, started, let clock = mic.synchronizationClock else { return }
+        guard lease.valid(), hasSound, let mic = microphone, started, let clock = mic.synchronizationClock else { return }
         lastSound = .now
         audio?.append(Self.hostSample(sample, clock: clock))
+    }
+
+    // Copy PCM before the tap returns. Both tracks use the camera's host
+    // timeline, including when detection started long before the live check.
+    fileprivate func offerAudio(_ buffer: AVAudioPCMBuffer, at pts: CMTime) {
+        guard hasSound, lease.valid(), buffer.frameLength > 0,
+              pendingAudio.wait(timeout: .now()) == .success else { return }
+        var copy: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateWithPacketDescriptions(allocator: nil, dataBuffer: nil,
+                dataReady: false, makeDataReadyCallback: nil, refcon: nil,
+                formatDescription: buffer.format.formatDescription, sampleCount: Int(buffer.frameLength),
+                presentationTimeStamp: pts, packetDescriptions: nil, sampleBufferOut: &copy) == noErr,
+              let sample = copy,
+              CMSampleBufferSetDataBufferFromAudioBufferList(sample, blockBufferAllocator: nil,
+                blockBufferMemoryAllocator: nil, flags: 0, bufferList: buffer.audioBufferList) == noErr,
+              CMSampleBufferSetDataReady(sample) == noErr else {
+            pendingAudio.signal()
+            return
+        }
+        queue.async {
+            defer { self.pendingAudio.signal() }
+            guard self.lease.valid(), self.hasSound, self.started else { return }
+            self.lastSound = .now
+            self.audio?.append(sample)
+        }
     }
 
     // Video and microphone sessions may use different synchronization clocks.
@@ -104,7 +156,7 @@ final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate 
             guard self.lease.valid(), let video = self.video else { return }
             if !self.started {
                 video.begin(at: frame.presentationTimeStamp)
-                if self.microphone != nil { self.audio?.begin(at: frame.presentationTimeStamp) }
+                if self.hasSound { self.audio?.begin(at: frame.presentationTimeStamp) }
                 self.started = true
             }
             video.append(frame)
@@ -117,9 +169,15 @@ final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate 
             state.withLock { videoFailed = true }
             video?.cancel()
             stopMic()
-        } else if microphone != nil && (lastSound.duration(to: .now) > .seconds(2) || audio?.failed == true) {
+        } else if hasSound && (lastSound.duration(to: .now) > .seconds(2) || audio?.failed == true) {
             stopMic()
         }
+    }
+
+    func disableAudio() {
+        guard source != .none, !audioDisabled else { return }
+        state.withLock { disabled = true }
+        queue.async { self.stopMic() }
     }
 
     private func stopMic() {

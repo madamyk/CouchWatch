@@ -44,7 +44,8 @@ import CouchWatch
         let live = remote.live
         let media: [String:Any] = [
             "live": live?.lease.id ?? "", "ready": live?.ready ?? false,
-            "audio": live?.hasSound ?? false, "fallback": live?.fallback ?? false]
+            "audio": live?.hasSound ?? false, "fallback": live?.fallback ?? false,
+            "restartForAudio": remote.restartForAudio, "liveSoundOff": remote.liveSound == .off]
         status.merge(media) { _, value in value }
         return Response.json(status)
     }

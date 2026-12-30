@@ -194,7 +194,7 @@ function soundStatus(data) {
   badge(data.soundIssue ? 'unavailable' : 'mic', label, label,
     !data.watch ? 'The microphone is off until monitoring starts.' :
     data.soundIssue ? 'Sound detection is unavailable. Check microphone access on your Mac.' :
-    data.soundListening ? 'Your Mac is listening for dog sounds. Live audio is controlled separately.' :
+    data.soundListening ? 'Your Mac is listening for dog sounds. If live audio is available, tap Unmute while watching live.' :
     'The microphone is starting on your Mac.');
   if (data.barks) badge('bark', '', 'Barking', 'Barking detection is enabled.');
   if (data.whimpers) {
@@ -213,7 +213,6 @@ const player = createPlayer({
 });
 
 function show(data) {
-  if (ending && !sameSession(data)) dismissEnd();
   if (status?.savePending && !data.savePending) notice();
   if (status?.watch !== data.watch) hideHint();
   if (data.icon && data.icon !== status?.icon) {
@@ -257,7 +256,7 @@ function show(data) {
   }
   $('last').textContent = data.savePending ? 'Choose Retry save on your Mac before quitting.' :
     data.lastDetection ? 'Last dog check ' + minutesOnly(data.lastDetection) + ' · Warsaw' :
-    data.last ? 'Last frame ' + minutesOnly(data.last) + ' · Warsaw' : 'On your Mac, choose Prepare camera, then Standby.';
+    data.last ? 'Last frame ' + minutesOnly(data.last) + ' · Warsaw' : 'Set up standby on your Mac to start from this iPhone.';
   $('controls').hidden = !data.watch && (!data.paused || data.startingWatch);
   $('extend').disabled = !data.canExtend;
   $('disarm').disabled = false;
@@ -309,7 +308,6 @@ async function refresh() {
           : 'Make sure your Mac is awake and running CouchWatch and Tailscale. We’ll keep trying.', true);
       }
     }
-    dismissEnd();
     alerts.hide();
     status = null;
   } finally { polling = false; }
@@ -361,39 +359,14 @@ $('pause').onclick = () => {
   $('pause').disabled = true;
   return control('/pause');
 };
-let ending = null;
-function sameSession(data) {
-  return data && ending && !data.startingWatch && data.watch === ending.watch &&
-    data.standby === ending.standby && data.csrf === ending.csrf;
-}
-function dismissEnd() {
-  ending = null;
-  if ($('finish').open) $('finish').close();
-}
-$('finish').oncancel = dismissEnd;
-$('finishCancel').onclick = dismissEnd;
 $('disarm').onclick = () => {
-  if (!status || (!status.watch && !(status.paused && status.standby)) || status.startingWatch) return;
-  ending = status;
-  $('finishStandby').disabled = !(status.nextSessionSeconds || status.nextSessionUntil);
-  $('nextSession').textContent = status.nextSessionSeconds
-    ? 'In standby, you can start a new session with the same settings. Standby has no time limit.'
-    : status.nextSessionUntil
-      ? 'In standby, you can start again with the same settings. Monitoring still ends at ' + minutesOnly(status.nextSessionUntil) + ' · Warsaw.'
-      : 'Standby is unavailable. Check your Mac.';
-  $('finishDetails').open = false;
-  $('finish').showModal();
-};
-async function finishSession(standby) {
-  if (!sameSession(status)) return dismissEnd();
-  const {watch, paused, standby:token} = ending;
-  dismissEnd();
+  if ($('disarm').disabled || !status || status.startingWatch) return;
+  const {watch, paused, standby} = status;
+  if (paused ? !standby : !watch) return;
   $('disarm').disabled = true;
-  if (paused) return control(standby ? '/standby/new' : '/standby/end', {'X-Standby':token});
-  return control(standby ? '/return-to-standby' : '/disarm', {'X-Watch':watch});
-}
-$('finishStandby').onclick = () => finishSession(true);
-$('finishOff').onclick = () => finishSession(false);
+  return paused ? control('/standby/new', {'X-Standby':standby}) :
+    control('/return-to-standby', {'X-Watch':watch});
+};
 const intervals = [2, 5, 10, 15, 30].map(seconds => {
   const button = document.createElement('button');
   button.textContent = seconds + 's';
@@ -441,7 +414,6 @@ for (const key of ['barks','whimpers']) {
   $(key).onchange = () => updateSetting('/sound-detection', {'X-Detector':key, 'X-Enabled':$(key).checked ? 'on' : 'off'});
 }
 function hide() {
-  dismissEnd();
   connection('Connecting');
   if ($('pair').hidden) linkState('Connecting to your Mac…', 'Checking the camera status.');
   player.end();

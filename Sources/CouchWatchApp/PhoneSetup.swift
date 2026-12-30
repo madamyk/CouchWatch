@@ -315,19 +315,31 @@ struct PhoneSetup: View {
         } else if paired && remote.hasSavedPairing && !isManual {
             Toggle("Resume connection when CouchWatch opens", isOn: Binding(
                 get: { remote.resumeOnLaunch }, set: remote.setResumeOnLaunch))
-                .help("Reconnect to the same Tailscale account and Mac. The camera stays off.")
+                .help("Restore standby for this iPhone when a saved camera view is available. The camera stays off until you start a session.")
         }
 
     }
 
     @ViewBuilder private var sound: some View {
-        if remote.permission == .notDetermined {
-            Button("Allow sound for live checks…") { remote.requestSound() }
-        } else if remote.permission == .authorized {
-            Toggle("Send sound during live checks", isOn: $remote.liveSoundEnabled)
+        Text("Sound for live checks").font(.headline)
+        Picker("Live audio", selection: $remote.liveSound) {
+            Text("With sound detection").tag(Remote.LiveSound.detection)
+            Text("Every live check").tag(Remote.LiveSound.always)
+            Text("Off").tag(Remote.LiveSound.off)
+        }
+        .pickerStyle(.radioGroup).labelsHidden()
+        if remote.liveSound == .off {
+            Text("Live checks are video only. Dog sound detection can still run on this Mac.")
         } else {
-            Label("Video only. Allow the microphone in System Settings for sound.", systemImage: "mic.slash")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(remote.liveSound == .detection
+                 ? "When either dog sound detector is listening, live video includes room audio. Your iPhone starts muted."
+                 : "Every live check includes room audio, even when detection is off. Your iPhone starts muted.")
+            if remote.permission == .notDetermined {
+                Button("Allow microphone access…") { remote.requestSound() }
+            } else if remote.permission != .authorized {
+                Label("Allow microphone access in System Settings for sound.", systemImage: "mic.slash")
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

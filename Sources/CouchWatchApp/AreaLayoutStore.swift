@@ -11,7 +11,7 @@ struct AreaLayoutStore {
 
     let defaults: UserDefaults
 
-    private var lastKey: String? { defaults.string(forKey: "lastAreaLayout") }
+    var lastKey: String? { defaults.string(forKey: "lastAreaLayout") }
 
     func lastLayout() -> Layout? {
         lastKey.flatMap { savedLayout(for: $0) }

@@ -39,6 +39,7 @@ enum DogSoundSignal {
 }
 
 protocol DogSoundSource: AnyObject {
+    var liveAudio: LiveAudioTap { get }
     func setEnabled(barks: Bool, whimpersAndHowls: Bool)
     func start(clips: SoundClipBuffer, _ receive: @escaping (DogSoundSignal) -> Void)
     func stop()
@@ -46,6 +47,7 @@ protocol DogSoundSource: AnyObject {
 
 /// Private to the watch. The optional clip buffer uses the same audio tap as classification.
 final class DogSoundDetector: NSObject, DogSoundSource, SNResultsObserving {
+    let liveAudio = LiveAudioTap()
     private let queue = DispatchQueue(label: "CouchWatch.sounds")
     private var engine: AVAudioEngine?
     private var observer: NSObjectProtocol?
@@ -85,6 +87,7 @@ final class DogSoundDetector: NSObject, DogSoundSource, SNResultsObserving {
                 self.receive = receive
                 self.engine = engine
                 clips.configure(rate: Int(format.sampleRate))
+                let liveAudio = self.liveAudio
                 var first: AVAudioFramePosition?
                 input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, when in
                     if first == nil {
@@ -94,6 +97,7 @@ final class DogSoundDetector: NSObject, DogSoundSource, SNResultsObserving {
                     let base = first ?? when.sampleTime
                     first = base
                     let position = when.sampleTime - base
+                    liveAudio.offer(buffer, at: when)
                     clips.append(buffer, at: Int(position))
                     analyzer.analyze(buffer, atAudioFramePosition: position)
                 }

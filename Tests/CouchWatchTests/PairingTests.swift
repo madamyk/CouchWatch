@@ -167,18 +167,25 @@ final class TestStorage: PairingStorage, @unchecked Sendable {
         second.disable()
     }
 
-    func testLiveAudioRequiresSeparateOptIn() throws {
+    func testLiveAudioFollowsDetectionAndPreservesSavedChoices() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         func launch() -> Remote { Remote(defaults: defaults, checkAudioAuthorization: { true }) }
         let remote = launch()
-        XCTAssertTrue(remote.microphoneAuthorized)
-        XCTAssertFalse(remote.liveSoundEnabled)
-        remote.liveSoundEnabled = true
-        XCTAssertTrue(launch().liveSoundEnabled)
-        remote.liveSoundEnabled = false
-        XCTAssertFalse(launch().liveSoundEnabled)
+        XCTAssertEqual(remote.liveSound, .detection)
+        XCTAssertEqual(remote.audioSource, .none, "Mic permission alone must not start audio")
+        defaults.set(true, forKey: "liveSoundEnabled")
+        XCTAssertEqual(launch().audioSource, .microphone)
+        defaults.set(false, forKey: "liveSoundEnabled")
+        XCTAssertEqual(launch().liveSound, .off)
+        remote.liveSound = .detection
+        XCTAssertEqual(launch().liveSound, .detection)
+        remote.liveSound = .always
+        XCTAssertEqual(launch().audioSource, .microphone)
+        XCTAssertEqual(Remote(defaults: defaults, checkAudioAuthorization: { false }).audioSource, .none)
+        remote.liveSound = .off
+        XCTAssertEqual(launch().liveSound, .off)
     }
 
     func testTimedMuteAndUnmuteOverrideStaleKeychainAfterRelaunch() async throws {

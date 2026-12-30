@@ -99,7 +99,7 @@
         </div>
         <p id="playback" role="status">Starting…</p>
         <div class="row">
-          <button id="sound" hidden>Tap for sound</button>
+          <button id="sound" hidden>Unmute</button>
           <button class="end" id="end">End live</button>
         </div>
         <p id="mic"></p>
@@ -144,19 +144,6 @@
     <div id="visits"></div>
     <footer id="version"></footer>
   </div>
-  <dialog id="finish" aria-labelledby="finishTitle" aria-describedby="finishHelp">
-    <h3 id="finishTitle">End session?</h3>
-    <p id="finishHelp">This session will be saved to Activity.</p>
-    <button id="finishStandby" class="primary" aria-describedby="nextSession">Return to standby</button>
-    <button id="finishOff" aria-describedby="offHelp">Turn off</button>
-    <details id="finishDetails">
-      <summary>What’s the difference?</summary>
-      <p>Both options turn off the camera and microphone.</p>
-      <p id="nextSession"></p>
-      <p id="offHelp">If you turn off CouchWatch, you’ll need your Mac to start again.</p>
-    </details>
-    <button id="finishCancel" autofocus>Cancel</button>
-  </dialog>
   <dialog id="photo"><h3 id="caption"></h3><img alt="Couch visit" id="evidence"><button id="close">Close</button></dialog>
 </main>
 </body>

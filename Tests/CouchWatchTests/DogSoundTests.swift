@@ -6,6 +6,7 @@ import AVFoundation
 @testable import CouchWatchApp
 
 final class SimulatedSounds: DogSoundSource {
+    let liveAudio = LiveAudioTap()
     var gate = DogSoundGate()
     func setEnabled(barks: Bool, whimpersAndHowls: Bool) {
         gate.setEnabled(barks: barks, whimpersAndHowls: whimpersAndHowls)

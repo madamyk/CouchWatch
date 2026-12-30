@@ -116,7 +116,7 @@ final class SetupTests: XCTestCase {
             makeServer: { port, _ in
                 XCTAssertEqual(port, .any)
                 return listener
-            }, makeView: { LiveCapture(allowAudio: false) })
+            }, makeView: { LiveCapture() })
         defer { remote.disable() }
         if store?.resumeOnLaunch == true {
             await remote.resumeIfRequested()

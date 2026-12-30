@@ -1,6 +1,6 @@
 # ![CouchWatch](docs/images/banner.png)
 
-Check on your dog from iPhone Safari using a Mac you already have at home. Start monitoring before you leave, or put the Mac on standby and turn the camera on from your phone. The Mac can track visits to named areas and detect barking, whimpering and howling. Live video streams only when you open a live check.
+Check on your dog from iPhone Safari using a Mac you already have at home. Save your camera view once, then start monitoring from the Mac or your paired iPhone. The Mac can track visits to named areas and detect barking, whimpering and howling. Live video streams only when you open a live check.
 
 [Download CouchWatch for Mac](https://github.com/madamyk/CouchWatch/releases/latest) · [Camera setup](#prepare-a-watch) · [iPhone dashboard](#connect-an-iphone) · [Activity](#review-a-session)
 
@@ -34,15 +34,17 @@ Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Mon
 1. In **Camera**, choose a duration, select **Prepare camera** and allow camera access. If either sound detector is enabled, the Mac checks microphone permission next.
 2. Position the Mac. With **Track visits** on, drag corners or edges to fit the couch. Choose **Add area** to place another outline, then name and color it. Choose the Mac preview orientation during preparation. It stays fixed during the session and does not affect the iPhone view or saved photos.
 3. Choose a check interval from 2 to 30 seconds and turn on the sounds you want to detect. Setup and **Settings** share the same tracking and sound preferences. Both sound detectors default to off. Changes persist even if you cancel setup.
-4. In the sidebar below the watch areas, you can still change the duration or choose **Until…** for a 24-hour Warsaw time within the next six hours. CouchWatch remembers the fixed duration and saves valid area layouts per camera and resolution. A specific end time applies once. Choose **Start monitoring** to begin now, **Standby** to let a paired iPhone start later, or **Cancel** to turn the camera off.
+4. In the sidebar below the watch areas, you can still change the duration or choose **Until…** for a 24-hour Warsaw time within the next six hours. CouchWatch remembers the fixed duration and saves valid area layouts per camera and resolution. A specific end time applies once. Choose **Save and return to standby** to finish setup, **Start monitoring** to begin now or **Cancel** to discard changes to the view.
 
-A fixed duration starts when the camera delivers its first fresh frame after you start monitoring from the iPhone. Standby can wait indefinitely while CouchWatch stays open and the same iPhone remains paired. You can close Safari while you wait. Choose **End standby** on the Mac to cancel remote start. Replacing the pairing, disabling access or quitting CouchWatch also cancels it. **Until…** sets a specific deadline for both standby and monitoring, even if the session never starts.
+With a saved view, **Camera** opens in standby. The camera and microphone are off. Adjust duration or detection here and choose **Start monitoring** on either device. Use **Edit camera view** to move an outline or check the framing. If the camera or resolution changes, CouchWatch stops startup and asks you to review the areas.
+
+A fixed duration starts with the first fresh camera frame. You can close Safari while you wait. **Until…** sets a deadline for both standby and monitoring. To stop waiting for the phone, choose **End standby** from the Mac paw menu. Use **Enable standby** to restore it or start a new session on the Mac.
 
 By default, CouchWatch lets macOS dim, lock and turn off the display while monitoring continues. **Keep display awake** in camera setup or **Settings → General → Mac display** prevents idle display sleep during sessions started on this Mac. Pausing or ending a session releases the display. Starting or resuming from the phone never requests a lit display.
 
 While monitoring, the Mac preview shows how often it scans. A dashed green box means a recognized dog is in a marked area. Yellow means the dog is outside. A dashed blue box labeled **Tracking shape** shows where the camera still sees the shape of a previously recognized dog. The box updates at the selected check interval.
 
-Turn off **Track visits** for camera access without image recognition. Sound detection works independently. Leave the Mac on power with the lid open. Standby requests that macOS prevent idle sleep. It cannot wake a sleeping Mac. Test remote startup with the screen locked before leaving home.
+Turn off **Track visits** for camera access without image recognition. Sound detection works independently. Leave the Mac on power with the lid open. While waiting for your paired iPhone, standby requests that macOS prevent idle system sleep. It cannot wake a sleeping Mac. Test remote startup with the screen locked before leaving home.
 
 ## Connect an iPhone
 
@@ -50,7 +52,7 @@ Turn off **Track visits** for camera access without image recognition. Sound det
 2. Scan the QR code in Safari. The QR pairs that browser automatically. Alternatively, open the plain dashboard address and enter the eight-digit code. Choose **Done** on the Mac.
 3. Bookmark the clean address after pairing or use **Share → Add to Home Screen**. A green dot on the Mac means the dashboard recently checked in. The chain badge means the pairing is saved.
 
-The bookmark opens the dashboard. The browser cookie proves the pairing. Use the same Safari profile to reconnect. If the Home Screen app uses a separate cookie store, pair there once. Pairing another browser replaces the previous one. **Resume connection when CouchWatch opens** is selected by default for new managed pairings. It restores dashboard access only. After restarting the Mac app, approve monitoring or standby again on the Mac.
+The bookmark opens the dashboard. The browser cookie proves the pairing. Use the same Safari profile to reconnect. If the Home Screen app uses a separate cookie store, pair there once. Pairing another browser replaces the previous one. **Resume connection when CouchWatch opens** is selected by default for new managed pairings. With a saved camera view and camera permission, reconnecting restores standby for the same pairing. A replacement browser needs fresh approval. Enable standby for it from the Mac paw menu or save the view again.
 
 If a control is missing after an update, reload Safari or reopen the Home Screen app. Check that the Mac says **Ready for your iPhone** or **Watch paused**, any selected deadline has not passed and Tailscale is connected. Use **Resume connection** if the Mac was offline at launch. A changed hostname, changed login or cleared cookie requires pairing again.
 
@@ -64,11 +66,11 @@ If a control is missing after an update, reload Safari or reopen the Home Screen
 
 The **Camera** sidebar and the **Activity** and **Settings** headers share the same session controls. **Pause** turns off the camera, microphone and live stream. **Resume** continues the session with its original deadline. **End session** finishes it. You can also use the paw menu or your paired iPhone. You can always pause and resume on the Mac without a paired phone.
 
-On the Mac, open **Settings → Monitoring** to adjust detection during a session. This panel and the iPhone dashboard show **Track visits**, a check interval picker, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses. **Return to standby** carries them into the next session without changing Mac defaults. Tap a status icon or sound badge at the top of the dashboard for an explanation.
+On the Mac, open **Settings → Monitoring** to adjust detection during a session. This panel and the iPhone dashboard show **Track visits**, a check interval picker, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses. Standby carries them into the next session without changing Mac defaults. Tap a status icon or sound badge at the top of the dashboard for an explanation.
 
 ### Ending a session
 
-On the Mac or iPhone, **End session** offers two choices. Both save the session to Activity and turn off the camera and microphone. **Return to standby** lets the same paired iPhone start a separate session with the same areas and detection settings. A fixed duration starts over. A specific **Until…** deadline still applies. **Turn off** cancels remote start and keeps the pairing. You’ll need to prepare the camera on the Mac before another session. Automatic expiry never enables standby.
+On the Mac or iPhone, **End session** immediately saves the active or paused session to Activity, turns off the camera and microphone and returns to standby. The same happens when the session timer expires. The next session uses the same areas and starts with a full duration. If you end early, an **Until…** deadline still applies until that time passes.
 
 If the final save fails, the camera and microphone still turn off. CouchWatch keeps the pending changes in memory. Resolve the storage problem and choose **Retry save** on the Mac before quitting. A retry preserves the original stop time and leaves remote start off.
 
@@ -92,12 +94,14 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | Watch live / End live | Opens or closes a stream. Ending live playback leaves monitoring running. |
 | Pause | Closes the stream, camera and microphone while keeping the session open until its deadline. |
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
-| End session | Saves an active or paused session. Choose whether to return to standby or turn off remote start. |
+| End session | Saves an active or paused session and returns to standby. |
 | Track visits | Turn tracking on or off. With tracking on, select a check interval from 2 to 30 seconds. |
 | Sound detection | Change barking and whimpering/howling independently. Enabling either requires existing Mac microphone permission. The phone cannot grant permission or prompt the Mac. |
 | +30 min | Extends a locally started watch within the six-hour limit. |
 
-Closing Safari leaves a watch running. To stop the camera, use **Pause** or end the session. Live audio defaults to off, even with microphone access for detection. Enable it separately in **iPhone → Options**. Muting the phone changes playback only.
+Closing Safari leaves a watch running. To stop the camera, use **Pause** or end the session. Every live check starts muted. Tap **Unmute** to hear the room and **Mute** to silence playback. Muting affects only playback on the iPhone. Audio still travels with the live stream when enabled.
+
+On the Mac, **iPhone → Options → Sound for live checks** defaults to **With sound detection**, which shares the microphone while either dog sound detector is listening. Choose **Off** to keep detection local during live checks or **Every live check** to include audio even with detection off. CouchWatch preserves any previous explicit On or Off choice. Saving short sound clips is a separate setting.
 
 ## Review a session
 

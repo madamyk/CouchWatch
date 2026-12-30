@@ -30,13 +30,30 @@ struct NewSessionSetup: View {
                 if let issue = monitor.soundIssue {
                     Text(issue).font(.callout).foregroundStyle(.orange)
                 }
-                Button(action: monitor.prepare) {
-                    Label("Prepare camera", systemImage: "video")
-                        .frame(width: 200)
+                HStack(spacing: 12) {
+                    if monitor.hasSavedView {
+                        Button {
+                            Task { await monitor.startOnMac() }
+                        } label: {
+                            Label("Start monitoring", systemImage: "play.fill").frame(width: 180)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(.primary))
+                        .disabled(!monitor.canPrepare || monitor.watchLength(at: Date()) == nil)
+                        Button(action: monitor.prepare) {
+                            Label("Edit camera view", systemImage: "viewfinder").frame(width: 160)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(.secondary))
+                        .disabled(!monitor.canPrepare)
+                        .help("Preview the camera and adjust your saved areas.")
+                    } else {
+                        Button(action: monitor.prepare) {
+                            Label("Prepare camera", systemImage: "video").frame(width: 200)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(.primary))
+                        .disabled(!monitor.canPrepare)
+                        .help("Preview the camera and mark the areas to watch.")
+                    }
                 }
-                .buttonStyle(PrimaryButtonStyle(.primary))
-                .disabled(!monitor.canPrepare)
-                .help("Preview the camera and check your areas before monitoring or standby.")
             } else {
                 Label("CouchWatch needs access to Activity to save your session.", systemImage: "exclamationmark.triangle")
                 Button(action: monitor.retryHistory) {

@@ -32,14 +32,20 @@ final class StreamTests: XCTestCase {
 
     private func encode(sound: Bool) throws {
         if sound {
-            var encoders = [UInt32](repeating: 0, count: 1024)
-            var size = UInt32(encoders.count * 4)
-            let result = AudioFormatGetProperty(kAudioFormatProperty_EncodeFormatIDs, 0, nil, &size, &encoders)
+            let property = kAudioFormatProperty_EncodeFormatIDs
+            var size: UInt32 = 0
+            let status = AudioFormatGetPropertyInfo(property, 0, nil, &size)
+            XCTAssertEqual(status, noErr)
+            var encoders = [AudioFormatID](repeating: 0, count: Int(size) / MemoryLayout<AudioFormatID>.size)
+            let result = AudioFormatGetProperty(property, 0, nil, &size, &encoders)
             try XCTSkipIf(result != noErr || !encoders.contains(kAudioFormatMPEG4AAC),
                           "System AAC encoder unavailable (OSStatus \(result))")
         }
-        let writer = try XCTUnwrap(StreamWriter(audio: sound))
-        defer { writer.cancel() }
+        let live = LiveCapture(source: sound ? .detector : .none)
+        let tap = LiveAudioTap()
+        tap.connect(live)
+        live.start()
+        defer { live.stop() }
         var pixel: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(nil, 1280, 720, kCVPixelFormatType_32BGRA, nil, &pixel), 0)
         let image = try XCTUnwrap(pixel)
@@ -49,10 +55,13 @@ final class StreamTests: XCTestCase {
         var format: CMVideoFormatDescription?
         XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image,
                                                                   formatDescriptionOut: &format), 0)
-        let pcm = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
-        let silence = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 1600)!
-        silence.frameLength = 1600
-        memset(silence.floatChannelData![0], 0, 1600 * 4)
+        let pcm = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 1470))
+        buffer.frameLength = 1470
+        for channel in 0..<2 {
+            let samples = try XCTUnwrap(buffer.floatChannelData?[channel])
+            for i in 0..<1470 { samples[i] = Float(i % 40) / 80 - 0.25 }
+        }
         for i in 0..<180 {
             // Nonzero timestamps match an already running camera.
             let pts = CMTime(value: Int64(i + 360000), timescale: 30)
@@ -61,39 +70,37 @@ final class StreamTests: XCTestCase {
             var video: CMSampleBuffer?
             XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: image,
                 formatDescription: format!, sampleTiming: &timing, sampleBufferOut: &video), 0)
-            writer.begin(at: pts)
-            if !sound { writer.append(video!) }
-            if sound {
-                var audio: CMSampleBuffer?
-                XCTAssertEqual(CMAudioSampleBufferCreateWithPacketDescriptions(allocator: nil, dataBuffer: nil,
-                    dataReady: false, makeDataReadyCallback: nil, refcon: nil, formatDescription: pcm.formatDescription,
-                    sampleCount: 1600, presentationTimeStamp: pts, packetDescriptions: nil, sampleBufferOut: &audio), 0)
-                XCTAssertEqual(CMSampleBufferSetDataBufferFromAudioBufferList(audio!, blockBufferAllocator: nil,
-                    blockBufferMemoryAllocator: nil, flags: 0, bufferList: silence.audioBufferList), 0)
-                CMSampleBufferSetDataReady(audio!)
-                writer.append(audio!)
-            }
+            live.offer(try XCTUnwrap(video), clock: CMClockGetHostTimeClock())
+            tap.offer(buffer, at: AVAudioTime(hostTime: CMClockConvertHostTimeToSystemUnits(pts)))
             Thread.sleep(forTimeInterval: 0.010)
-            if writer.failed || writer.segments.ready { break }
+            if live.ready || live.fallback { break }
         }
-        let parts = writer.segments
-        if writer.error?.code == AVError.encoderNotFound.rawValue {
-            throw XCTSkip("No system \(sound ? "AAC" : "H.264") encoder available to this process")
+        XCTAssertTrue(live.ready)
+        XCTAssertEqual(live.hasSound, sound)
+        func media(_ path: String) -> Response { live.media(path, range: nil) }
+        let master = String(decoding: media("master.m3u8").data, as: UTF8.self)
+        XCTAssertTrue(master.contains("video/index.m3u8"))
+        XCTAssertEqual(master.contains("audio/index.m3u8"), sound)
+        XCTAssertEqual(master.contains("AUDIO=\"room\""), sound)
+        for track in sound ? ["video", "audio"] : ["video"] {
+            let playlist = String(decoding: media(track + "/index.m3u8").data, as: UTF8.self)
+            XCTAssertTrue(playlist.contains("#EXT-X-MAP:URI=\"init.mp4\""))
+            XCTAssertTrue(playlist.contains("2.m4s"))
+            let header = media(track + "/init.mp4").data
+            let codec = track == "audio" ? "mp4a" : "avc1"
+            XCTAssertNotNil(header.range(of: Data(codec.utf8)))
+            for n in 0..<3 {
+                let bytes = media(track + "/\(n).m4s").data
+                XCTAssertNotNil(bytes.range(of: Data("moof".utf8)))
+                XCTAssertNotNil(bytes.range(of: Data("mdat".utf8)))
+            }
         }
-        XCTAssertFalse(writer.failed, String(describing: writer.error))
-        let playlist = String(decoding: try XCTUnwrap(parts.read("index.m3u8")), as: UTF8.self)
-        XCTAssertTrue(playlist.contains("#EXT-X-MAP:URI=\"init.mp4\""))
-        XCTAssertTrue(playlist.contains("2.m4s"))
-        let header = try XCTUnwrap(parts.read("init.mp4"))
-        XCTAssertEqual(header.range(of: Data("avc1".utf8)) != nil, !sound)
-        XCTAssertEqual(header.range(of: Data("mp4a".utf8)) != nil, sound)
-        for n in 0..<3 {
-            let bytes = try XCTUnwrap(parts.read("\(n).m4s"))
-            XCTAssertNotNil(bytes.range(of: Data("moof".utf8)))
-            XCTAssertNotNil(bytes.range(of: Data("mdat".utf8)))
-        }
-        writer.cancel()
-        XCTAssertNil(parts.read("init.mp4"))
-        XCTAssertNil(parts.read("0.m4s"))
+        live.disableAudio()
+        XCTAssertEqual(media("audio/init.mp4").status, 404)
+        XCTAssertEqual(media("audio/0.m4s").status, 404)
+        XCTAssertEqual(media("video/init.mp4").status, 200)
+        live.stop()
+        XCTAssertEqual(media("master.m3u8").status, 410)
+        XCTAssertEqual(media("video/0.m4s").status, 410)
     }
 }

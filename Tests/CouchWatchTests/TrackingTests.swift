@@ -391,6 +391,7 @@ final class TrackingTests: XCTestCase {
         XCTAssertNotEqual(otherID, bed.id)
         XCTAssertNotEqual(otherID, old.id)
         XCTAssertFalse(first.alerts.areaIDs.contains(otherID))
+        await first.enableStandby()
         first.stop()
         let next = try launch()
         XCTAssertEqual(next.alerts.areaIDs, [bed.id])
@@ -401,7 +402,7 @@ final class TrackingTests: XCTestCase {
         next.stop()
     }
 
-    @MainActor func testCancelledSetupRestoresPreferencesAndValidLayout() async throws {
+    @MainActor func testSavedSetupRestoresPreferencesAndValidLayout() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -417,6 +418,7 @@ final class TrackingTests: XCTestCase {
         first.trackingEnabled = false
         let end = Date().addingTimeInterval(3600)
         first.stopAt = end
+        await first.enableStandby()
         first.stop()
 
         let second = try newMonitor()

@@ -100,12 +100,77 @@ final class AccessTests: XCTestCase {
         XCTAssertNil(monitor.standby)
     }
 
+    @MainActor func testLiveSoundFollowsDetectionAndMacCanRevokeIt() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "detectBarks")
+        defaults.set(false, forKey: "saveSoundClips")
+        let camera = SimulatedCamera()
+        let sounds = SimulatedSounds()
+        var authorized = true
+        let remote = Remote(access: Access(host: host, login: login), defaults: defaults,
+                            checkAudioAuthorization: { authorized })
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera,
+            remote: remote, requestMicrophone: { true }, makeDogSoundSource: { sounds })
+        defer { monitor.stop() }
+        remote.issueCode()
+        let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
+        let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        try await camera.preparePreview(monitor)
+        await monitor.arm()
+        for _ in 0..<50 where !monitor.soundListening { await Task.yield() }
+        XCTAssertTrue(monitor.soundListening)
+        var headers = ["Cookie":cookie, "X-CSRF":try XCTUnwrap(remote.access?.csrf), "X-Watch":monitor.watchID]
+        func status() throws -> [String:Any] {
+            let response = remote.respond(request("GET", "/status", headers))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: response.data) as? [String:Any])
+        }
+        func start() -> Int { remote.respond(request("POST", "/live", headers)).status }
+        XCTAssertEqual(start(), 200)
+        let first = try XCTUnwrap(remote.live)
+        XCTAssertEqual(first.source, .detector)
+        XCTAssertEqual(try status()["audio"] as? Bool, true)
+        XCTAssertTrue(monitor.setSessionSound(.detectWhimpersAndHowls, enabled: true))
+        XCTAssertTrue(monitor.setSessionSound(.detectBarks, enabled: false))
+        XCTAssertTrue(first.hasSound)
+        XCTAssertEqual(sounds.starts, 1)
+        XCTAssertTrue(monitor.setSessionSound(.detectWhimpersAndHowls, enabled: false))
+        XCTAssertFalse(first.hasSound)
+        XCTAssertTrue(first.lease.valid())
+        XCTAssertFalse(remote.restartForAudio)
+        XCTAssertTrue(monitor.setSessionSound(.detectBarks, enabled: true))
+        for _ in 0..<50 where !monitor.soundListening { await Task.yield() }
+        XCTAssertEqual(try status()["restartForAudio"] as? Bool, true)
+        headers["X-Replace-View"] = first.lease.id
+        XCTAssertEqual(start(), 200)
+        XCTAssertFalse(first.lease.valid())
+        XCTAssertEqual(start(), 410, "A stale player cannot replace a newer live check")
+        let second = try XCTUnwrap(remote.live)
+        XCTAssertTrue(second.hasSound)
+        remote.liveSound = .off
+        XCTAssertFalse(second.hasSound)
+        XCTAssertEqual(try status()["liveSoundOff"] as? Bool, true)
+        XCTAssertTrue(monitor.soundListening)
+        XCTAssertEqual(sounds.stops, 1)
+        headers["X-Replace-View"] = nil
+        XCTAssertEqual(start(), 200)
+        XCTAssertEqual(remote.live?.hasSound, false)
+        authorized = false
+        remote.liveSound = .detection
+        XCTAssertEqual(start(), 200)
+        XCTAssertEqual(remote.live?.hasSound, false)
+        XCTAssertFalse(remote.restartForAudio)
+        remote.endLive()
+        XCTAssertTrue(monitor.soundListening)
+    }
+
     @MainActor func testPairedPhoneCanPauseAndResumeMacWatch() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let camera = SimulatedCamera()
-        let remote = Remote(access: Access(host: host, login: login), makeView: { LiveCapture(allowAudio: false) })
+        let remote = Remote(access: Access(host: host, login: login), makeView: { LiveCapture() })
         let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera, remote: remote)
         defer { monitor.stop() }
         remote.issueCode()
@@ -348,7 +413,7 @@ final class AccessTests: XCTestCase {
         let image = try XCTUnwrap(monitor.image)
         monitor.areas[0].name = "Sofa"
         await monitor.arm()
-        XCTAssertFalse(monitor.endAndReturnToStandby())
+        XCTAssertNil(monitor.standby)
         XCTAssertEqual(monitor.phase, .armed)
         remote.issueCode()
         let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
@@ -466,7 +531,10 @@ final class AccessTests: XCTestCase {
         try await camera.preparePreview(monitor)
         await monitor.setSoundDetection(.detectBarks, enabled: false)
         await monitor.enableStandby()
-        XCTAssertNil(monitor.standby)
+        XCTAssertNotNil(monitor.standby)
+        XCTAssertNil(monitor.standby?.pairing)
+        XCTAssertFalse(monitor.startFromPhone())
+        XCTAssertNil(camera.receive)
         remote.issueCode()
         let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code":try XCTUnwrap(remote.access?.code)]))
         let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
@@ -477,6 +545,9 @@ final class AccessTests: XCTestCase {
         }
         func post(_ action: String) -> Int { remote.respond(request("POST", "/standby/" + action, headers)).status }
         func preview() -> Response { remote.respond(request("GET", "/standby/preview", headers)) }
+        let firstToken = try XCTUnwrap(try status()["standby"] as? String)
+        try await camera.preparePreview(monitor)
+        headers["X-Standby"] = firstToken
         XCTAssertNil(try status()["standby"])
         XCTAssertEqual(post("start"), 409)
         monitor.areas[0].name = ""
@@ -730,7 +801,7 @@ final class AccessTests: XCTestCase {
     }
 
     @MainActor func testDashboardFlow() async throws {
-        let remote = Remote(access: Access(host: host, login: login), makeView: { LiveCapture(allowAudio: false) })
+        let remote = Remote(access: Access(host: host, login: login), makeView: { LiveCapture() })
         let watch = SimulatedWatch()
         watch.remote = remote
         remote.monitor = watch
