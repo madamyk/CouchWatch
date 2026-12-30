@@ -127,7 +127,8 @@ struct VisitPresence {
         guard let image = frame.appearance, let result = frame.detection, !result.failed,
               let box = result.box else { awayChecks.removeAll(); return }
         for area in areas {
-            guard area.seat.coverage(of: box) == 0 else {
+            // A second dog can occupy an area that isn't driving this visit.
+            guard result.dogs.allSatisfy({ area.seat.coverage(of: $0.box) == 0 }) else {
                 awayChecks[area.id] = nil
                 continue
             }

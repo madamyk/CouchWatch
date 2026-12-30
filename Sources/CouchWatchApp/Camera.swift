@@ -6,7 +6,7 @@ import CouchWatch
 struct Frame {
     let image: CGImage
     let time: Date
-    let detection: DogDetection?
+    var detection: DogDetection?
     let detectionID: UUID?
     let cameraID: String
     // Both are prepared on the capture queue, only on scheduled checks.

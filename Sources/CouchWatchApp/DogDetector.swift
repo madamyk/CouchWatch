@@ -1,13 +1,30 @@
 import CoreML
 import Vision
 import ImageIO
+import CouchWatch
 
 struct DogDetection {
-    var box: CGRect?
-    var summary: String
-    var failed = false
-    var noAnimals = false
-    var dogScore: Float?
+    struct Hit {
+        let box: CGRect
+        let label: Float?
+        let summary: String
+    }
+
+    // One camera check can contain several dogs, but only one drives the visit.
+    fileprivate(set) var dogs: [Hit]
+    var box: CGRect? { dogs.first?.box }
+    var dogScore: Float? { dogs.first?.label ?? rejectedScore }
+    let failed: Bool
+    let noAnimals: Bool
+    private let rejectedScore: Float?
+    fileprivate var detail: String
+    fileprivate var prefix = ""
+    fileprivate var suffix = ""
+    var summary: String {
+        let count = dogs.count > 1 ? "\(dogs.count) dog detections · " : ""
+        return prefix + count + (dogs.first?.summary ?? detail) + suffix
+    }
+
     static let minimumDogScore: Float = 0.55
     var needsCloseUp: Bool { !failed && box == nil && (noAnimals || dogScore != nil) }
 
@@ -17,23 +34,50 @@ struct DogDetection {
         let confidence: Float
         let bounds: CGRect
         var score: Float { label * confidence }
+        var summary: String {
+            var text = String(format: "dog label %.1f%%", label * 100)
+            if label != confidence { text += String(format: " · object %.1f%%", confidence * 100) }
+            return text
+        }
     }
 
     static func evaluate(_ animals: [Candidate]) -> Self {
         let dogs = animals.filter(\.isDog)
-        let accepted = dogs.filter { $0.label >= minimumDogScore }.max { $0.score < $1.score }
-        guard let best = accepted ?? dogs.max(by: { $0.label < $1.label }) else {
+        let accepted = dogs.filter { $0.label >= minimumDogScore }.sorted { $0.score > $1.score }
+        if !accepted.isEmpty {
+            let hits = accepted.map { dog in
+                let rect = dog.bounds
+                let box = CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height)
+                return Hit(box: box, label: dog.label, summary: dog.summary)
+            }
+            return Self(dogs: hits, failed: false, noAnimals: false, rejectedScore: nil, detail: "")
+        }
+        guard let best = dogs.max(by: { $0.label < $1.label }) else {
             return Self(box: nil, summary: animals.isEmpty ? "No animals returned" : "Other animal only",
                         noAnimals: animals.isEmpty)
         }
-        var scores = String(format: "dog label %.1f%%", best.label * 100)
-        if best.label != best.confidence { scores += String(format: " · object %.1f%%", best.confidence * 100) }
-        guard accepted != nil else {
-            return Self(box: nil, summary: "Below \(Int((minimumDogScore * 100).rounded()))% · " + scores, dogScore: best.label)
-        }
-        let rect = best.bounds
-        return Self(box: CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height),
-                    summary: scores, dogScore: best.label)
+        return Self(box: nil, summary: "Below \(Int((minimumDogScore * 100).rounded()))% · " + best.summary,
+                    dogScore: best.label)
+    }
+
+    // Prefer continuing a visit, then confirming a pending entry. Within each
+    // priority, keep Vision's strongest accepted dog. Never combine boxes.
+    mutating func selectDog(in areas: [WatchArea], tracker: AreaTracker?) -> WatchArea.Location {
+        guard dogs.count > 1 else { return WatchArea.location(box, in: areas) }
+        let matches = dogs.map { WatchArea.location($0.box, in: areas) }
+        let current = tracker?.current.flatMap { visit in matches.firstIndex { $0.area?.id == visit.area.id } }
+        let pending = tracker?.pendingEntry.flatMap { entry in matches.firstIndex { $0.area?.id == entry.area.id } }
+        let index = current ?? pending ?? matches.firstIndex { $0.area != nil } ?? 0
+        dogs.swapAt(0, index)
+        return matches[index]
+    }
+}
+
+extension DogDetection {
+    init(box: CGRect?, summary: String, failed: Bool = false, noAnimals: Bool = false, dogScore: Float? = nil) {
+        let hits = box.map { [Hit(box: $0, label: dogScore, summary: summary)] } ?? []
+        self.init(dogs: hits, failed: failed, noAnimals: noAnimals, rejectedScore: box == nil ? dogScore : nil,
+                  detail: summary)
     }
 }
 
@@ -53,12 +97,12 @@ final class DogDetector {
         var result = refine(image, full: full, at: start) { crop in
             recognize { VNImageRequestHandler(cgImage: crop, orientation: .up) }
         }
-        if let box = result.box {
-            result.summary += " · \(Int((box.width * 100).rounded()))% of frame width"
+        if result.dogs.count == 1, let box = result.box {
+            result.suffix += " · \(Int((box.width * 100).rounded()))% of frame width"
         }
         let elapsed = start.duration(to: .now).components
         let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
-        result.summary += " · \(onCPU ? "CPU · " : "")\(ms) ms"
+        result.suffix += " · \(onCPU ? "CPU · " : "")\(ms) ms"
         return result
     }
 
@@ -102,39 +146,46 @@ final class DogDetector {
         var checked = 0
         for (name, rect) in crops {
             guard let crop = image.cropping(to: rect) else {
-                miss.summary = "Could not crop frame"
+                miss.detail = "Could not crop frame"
                 continue
             }
             checked += 1
             var detection = detect(crop)
             if detection.failed {
-                detection.summary = name + " · " + detection.summary
+                detection.prefix = name + " · " + detection.prefix
                 return detection
             }
-            guard let box = detection.box else {
+            guard detection.box != nil else {
                 if let score = detection.dogScore, score > (miss.dogScore ?? 0) {
                     miss = detection
-                    miss.summary = name + " · " + miss.summary
+                    miss.prefix = name + " · " + miss.prefix
                 } else if miss.noAnimals && !detection.noAnimals {
                     miss = detection
                 }
                 continue
             }
             // An artificial crop edge can cut off the feet and change area classification.
-            if (rect.minX > 0 && box.minX < 0.02) || (rect.maxX < width && box.maxX > 0.98)
-                || (rect.minY > 0 && box.minY < 0.02) || (rect.maxY < height && box.maxY > 0.98) {
-                if miss.noAnimals { miss.summary = "Partial dog at crop edge" }
+            detection.dogs = detection.dogs.compactMap { dog in
+                let box = dog.box
+                if (rect.minX > 0 && box.minX < 0.02) || (rect.maxX < width && box.maxX > 0.98)
+                    || (rect.minY > 0 && box.minY < 0.02) || (rect.maxY < height && box.maxY > 0.98) {
+                    return nil
+                }
+                let mapped = CGRect(x: (rect.minX + box.minX * rect.width) / width,
+                                    y: (rect.minY + box.minY * rect.height) / height,
+                                    width: box.width * rect.width / width,
+                                    height: box.height * rect.height / height)
+                return DogDetection.Hit(box: mapped, label: dog.label, summary: dog.summary)
+            }
+            guard detection.box != nil else {
+                if miss.noAnimals { miss.detail = "Partial dog at crop edge" }
                 continue
             }
-            detection.box = CGRect(x: (rect.minX + box.minX * rect.width) / width,
-                                   y: (rect.minY + box.minY * rect.height) / height,
-                                   width: box.width * rect.width / width,
-                                   height: box.height * rect.height / height)
-            detection.summary = name + " · " + detection.summary
+            detection.prefix = name + " · " + detection.prefix
             return detection
         }
         if checked > 0 {
-            miss.summary += checked == 1 ? " · 1 close-up checked" : " · \(checked) close-ups checked"
+            miss.suffix += checked == 1 ? " · 1 close-up checked" : " · \(checked) close-ups checked"
         }
         return miss
     }
@@ -156,11 +207,11 @@ final class DogDetector {
                     request.setComputeDevice(cpu, for: .main)
                     do {
                         result = try perform(handler())
-                        result.summary = failure + " · recovered · " + result.summary
+                        result.prefix = failure + " · recovered · " + result.prefix
                         onCPU = true
                     } catch {
                         request = VNRecognizeAnimalsRequest()
-                        result.summary += " · CPU retry failed (\((error as NSError).code))"
+                        result.suffix += " · CPU retry failed (\((error as NSError).code))"
                     }
                 }
             }

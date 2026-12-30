@@ -575,9 +575,11 @@ import CouchWatch
            frame.detectionID == nil || frame.detectionID == detectionID {
             audio?.remember(frame)
         }
-        guard let detectionID, frame.detectionID == detectionID, let result = frame.detection else { return }
+        guard let detectionID, frame.detectionID == detectionID, var result = frame.detection else { return }
+        let match = result.selectDog(in: areas, tracker: tracker)
+        var frame = frame
+        frame.detection = result
         if phase == .armed { energy.recordCheck(failed: result.failed) }
-        let match = WatchArea.location(result.box, in: areas)
         let area = match.area, evidence = match.evidence
         var sample = VisitObservation(detection: result, date: frame.time, sighting: sighting)
         let location = sample.assess(match, in: areas)

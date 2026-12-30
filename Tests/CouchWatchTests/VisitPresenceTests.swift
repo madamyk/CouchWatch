@@ -133,6 +133,26 @@ final class VisitPresenceTests: XCTestCase {
         XCTAssertEqual(tracker.entryChecks, 0)
     }
 
+    func testSecondDogPreventsLearningAnOccupiedCouchAsEmpty() throws {
+        let otherEnd = box.offsetBy(dx: 0.23, dy: 0)
+        let pair = DogDetection.evaluate([away, otherEnd].map { rect in
+            .init(isDog: true, label: rect == away ? 0.99 : 0.8, confidence: 1,
+                  bounds: CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height))
+        })
+        func frame(_ image: CGImage, _ result: DogDetection) -> Frame {
+            Frame(image: image, time: Date(), detection: result, detectionID: UUID(), cameraID: "test",
+                  appearance: VisitImage(image))
+        }
+        var presence = VisitPresence()
+        let both = try scene(away, cushion: otherEnd)
+        for _ in 0..<Tracker.exitChecksRequired {
+            presence.observe(frame(both, pair), areas: [.couch], matched: nil, visit: nil)
+        }
+        let visit = Visit(id: UUID(), session: UUID(), start: Date(), lastSeen: Date(), photo: Data())
+        presence.observe(frame(try scene(box), dog(box)), areas: [.couch], matched: .couch, visit: visit)
+        XCTAssertNil(presence.match(frame(both, miss), visit: visit))
+    }
+
     func testTrackerDriftOntoAPreexistingDarkCushionDoesNotExtendVisit() throws {
         let visit = Visit(id: UUID(), session: UUID(), start: Date(), lastSeen: Date(), photo: Data())
         // The cushion grazes the original box, but it was there all along.
