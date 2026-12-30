@@ -1,10 +1,10 @@
-# CouchWatch
+# ![CouchWatch](docs/images/banner.png)
 
 Check on your dog from iPhone Safari using a Mac you already have at home. Start monitoring before you leave, or put the Mac on standby and turn the camera on from your phone. The Mac can track visits to named areas and detect barking, whimpering and howling. Live video streams only when you open a live check.
 
-![Camera setup with two editable areas, tracking intervals and sound controls](docs/images/setup.png)
+[Download CouchWatch for Mac](https://github.com/madamyk/CouchWatch/releases/latest) · [Camera setup](#prepare-a-watch) · [iPhone dashboard](#connect-an-iphone) · [Activity](#review-a-session)
 
-*Both screenshots show the Mac interface with sample sessions and an illustrated camera feed.*
+*Screenshots use sample sessions and an illustrated camera feed.*
 
 ## Build and run
 
@@ -25,9 +25,13 @@ If you have a release ZIP, choose the build for your Mac’s architecture, extra
 
 Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Monitoring continues while Settings is open. Return to Camera to see the live preview. General includes your dog’s name, appearance, Dock visibility and display settings. Monitoring includes visit tracking, the check interval, sound detection, iPhone notifications and saved media.
 
+![General and Monitoring settings side by side, with theme previews, detection intervals and iPhone alerts](docs/images/settings.png)
+
 ## Prepare a watch
 
-1. In the **Camera** sidebar, choose a duration for the new session, then select **Prepare camera** at the bottom of the sidebar and allow camera access. If either sound detector is enabled, the Mac checks microphone permission next.
+![Camera setup with Couch and Bed marked in the preview and detection controls in the sidebar](docs/images/setup.png)
+
+1. In **Camera**, choose a duration, select **Prepare camera** and allow camera access. If either sound detector is enabled, the Mac checks microphone permission next.
 2. Position the Mac. With **Track visits** on, drag corners or edges to fit the couch. Choose **Add area** to place another outline, then name and color it. Choose the Mac preview orientation during preparation. It stays fixed during the session and does not affect the iPhone view or saved photos.
 3. Choose a check interval from 2 to 30 seconds and turn on the sounds you want to detect. Setup and **Settings** share the same tracking and sound preferences. Both sound detectors default to off. Changes persist even if you cancel setup.
 4. In the sidebar below the watch areas, you can still change the duration or choose **Until…** for a 24-hour Warsaw time within the next six hours. CouchWatch remembers the fixed duration and saves valid area layouts per camera and resolution. A specific end time applies once. Choose **Start monitoring** to begin now, **Standby** to let a paired iPhone start later, or **Cancel** to turn the camera off.
@@ -51,6 +55,12 @@ The bookmark opens the dashboard. The browser cookie proves the pairing. Use the
 If a control is missing after an update, reload Safari or reopen the Home Screen app. Check that the Mac says **Ready for your iPhone** or **Watch paused**, any selected deadline has not passed and Tailscale is connected. Use **Resume connection** if the Mac was offline at launch. A changed hostname, changed login or cleared cookie requires pairing again.
 
 ### Controls during a watch
+
+<p align="center">
+  <img src="docs/images/iphone-controls.png" width="42%" alt="iPhone dashboard with the current sighting, Watch live button, session controls and detection settings">
+  &nbsp;
+  <img src="docs/images/iphone-activity.png" width="40.5%" alt="iPhone Activity showing time by area, sound markers and the entry photo for a selected visit">
+</p>
 
 The **Camera** sidebar and the **Activity** and **Settings** headers share the same session controls. **Pause** turns off the camera, microphone and live stream. **Resume** continues the session with its original deadline. **End session** finishes it. You can also use the paw menu or your paired iPhone. You can always pause and resume on the Mac without a paired phone.
 
@@ -91,7 +101,7 @@ Closing Safari leaves a watch running. To stop the camera, use **Pause** or end 
 
 ## Review a session
 
-![Activity showing visits, a pause, sounds and entry and exit photos](docs/images/history.png)
+![Activity showing visits, a pause, sounds and entry and exit photos](docs/images/activity.png)
 
 Open **Activity** on the Mac or phone. The picker shows **Current session** while running or paused and **Latest session** after the watch ends. The timeline freezes during a pause. When monitoring resumes, a pause icon marks the break and the clock labels skip ahead. Both tracks and the percentages use active monitoring time. Only categories with at least one second of activity appear in the summary. The scheduled end time stays the same.
 
