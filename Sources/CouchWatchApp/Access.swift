@@ -3,6 +3,7 @@ import CryptoKit
 
 struct Access {
     let host: String
+    let httpsPort: UInt16
     let login: String
     private(set) var code: String?
     private var scanToken: String?
@@ -13,20 +14,23 @@ struct Access {
     private(set) var csrf: String?
     private static let name = "__Host-DogCam"
 
-    init?(host: String, login: String) {
+    init?(host: String, login: String, httpsPort: UInt16 = 443) {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let login = login.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard host.hasSuffix(".ts.net"), host.count <= 253,
+        guard httpsPort > 0, host.hasSuffix(".ts.net"), host.count <= 253,
               host.components(separatedBy: ".").count >= 4,
               host.components(separatedBy: ".").allSatisfy({ label in
                   (1...63).contains(label.count) && label.first != "-" && label.last != "-" &&
                   label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
               }), !login.isEmpty, login.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
         self.host = host
+        self.httpsPort = httpsPort
         self.login = login
     }
 
-    var dashboardURL: String { "https://" + host + "/" }
+    private var authority: String { httpsPort == 443 ? host : "\(host):\(httpsPort)" }
+    private var origin: String { "https://" + authority }
+    var dashboardURL: String { origin + "/" }
     var pairingURL: String? { scanToken.map { dashboardURL + "#pair=" + $0 } }
     var remainingSeconds: Int {
         guard code != nil else { return 0 }
@@ -47,9 +51,9 @@ struct Access {
     }
 
     func accepts(_ r: Request) -> Bool {
-        guard r.headers["host"]?.lowercased() == host,
+        guard r.headers["host"]?.lowercased() == authority,
               r.headers["tailscale-user-login"] == login else { return false }
-        if r.method == "POST" { return r.headers["origin"] == "https://" + host }
+        if r.method == "POST" { return r.headers["origin"] == origin }
         return true
     }
 
@@ -70,7 +74,7 @@ struct Access {
         self.code = nil
         let session = token()
         pairing = SavedPairing(id: UUID(), host: host, login: login,
-                              verifier: Data(SHA256.hash(data: Data(session.utf8))))
+                              verifier: Data(SHA256.hash(data: Data(session.utf8))), httpsPort: httpsPort)
         csrf = token()
         var response = Response(204)
         response.fields["Set-Cookie"] = persistentCookie(session)
@@ -79,7 +83,8 @@ struct Access {
     }
 
     mutating func restore(_ saved: SavedPairing) -> Bool {
-        guard saved.host == host, saved.login == login, saved.verifier.count == SHA256.byteCount else { return false }
+        guard saved.host == host, saved.login == login, (saved.httpsPort ?? 443) == httpsPort,
+              saved.verifier.count == SHA256.byteCount else { return false }
         pairing = saved
         csrf = token()
         code = nil

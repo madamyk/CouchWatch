@@ -143,6 +143,13 @@ extension Monitor: RemoteWatch {}
     }
 
     @Published private(set) var detected: Access?
+    @Published private(set) var routes: ServeRoutes?
+    var preferredHTTPSPort: UInt16 { pairings?.httpsPort ?? 443 }
+    var suggestedHTTPSPort: UInt16 {
+        // Never move a saved browser to a different origin on launch or retry.
+        if hasSavedPairing { return preferredHTTPSPort }
+        return routes?.suggestedPort(preferred: preferredHTTPSPort) ?? preferredHTTPSPort
+    }
     @Published private(set) var checking = false
     @Published private(set) var starting = false
     @Published private(set) var approval: URL?
@@ -156,9 +163,11 @@ extension Monitor: RemoteWatch {}
         defer { checking = false }
         message = nil
         detected = nil
+        routes = nil
         guard let cli = locateCLI() else { return }
         do {
             detected = try await cli.identity()
+            routes = try await cli.routes()
         } catch { message = error.localizedDescription }
     }
 
@@ -197,6 +206,9 @@ extension Monitor: RemoteWatch {}
         try Task.checkCancellation()
         pairingNotice = nil
         if let saved = record {
+            guard (saved.httpsPort ?? 443) == identity.httpsPort else {
+                throw SetupError.pairedPort(saved.httpsPort ?? 443)
+            }
             guard result.restore(saved) else {
                 forgetPairing()
                 throw SetupError.changed
@@ -205,8 +217,10 @@ extension Monitor: RemoteWatch {}
         return result
     }
 
-    func connect(restoringOnly: Bool = false) {
-        guard !checking, !starting, server == nil, let expected = detected,
+    func connect(httpsPort: UInt16? = nil, restoringOnly: Bool = false) {
+        guard !checking, !starting, server == nil, let detected,
+              let expected = Access(host: detected.host, login: detected.login,
+                                    httpsPort: httpsPort ?? suggestedHTTPSPort),
               let cli = locateCLI() else { return }
         starting = true
         message = nil
@@ -227,9 +241,9 @@ extension Monitor: RemoteWatch {}
         }
     }
 
-    func enable(host: String, login: String) {
+    func enable(host: String, login: String, httpsPort: UInt16 = 443) {
         guard server == nil, !starting, !checking else { return }
-        guard let access = Access(host: host, login: login) else {
+        guard let access = Access(host: host, login: login, httpsPort: httpsPort) else {
             message = "Use the full Mac hostname ending in .ts.net and your Tailscale login."
             return
         }
@@ -281,8 +295,10 @@ extension Monitor: RemoteWatch {}
         let current = try await cli.identity()
         try Task.checkCancellation()
         guard current.host == expected.host, current.login == expected.login else { throw SetupError.changed }
-        try await cli.routes().requireAvailable()
+        let currentRoutes = try await cli.routes()
         try Task.checkCancellation()
+        routes = currentRoutes
+        try currentRoutes.requireAvailable(expected.httpsPort)
     }
 
     private func startServe(_ cli: TailscaleCLI, port: UInt16, identity: Access) {
@@ -297,7 +313,7 @@ extension Monitor: RemoteWatch {}
     }
 
     private func openRoute(_ cli: TailscaleCLI, port: UInt16, identity: Access) async throws {
-        let session = ServeSession(cli: cli, port: port)
+        let session = ServeSession(cli: cli, httpsPort: identity.httpsPort, localPort: port)
         serve = session
         try session.start(onApproval: { [weak self] url in
             if self?.starting == true || self?.reconnecting == true { self?.approval = url }
@@ -312,7 +328,7 @@ extension Monitor: RemoteWatch {}
             let config = try await cli.routes()
             try Task.checkCancellation()
             guard session.running else { throw SetupError.failed }
-            if try config.ready(host: identity.host, port: port) {
+            if try config.ready(host: identity.host, httpsPort: identity.httpsPort, localPort: port) {
                 finishSetup(identity)
                 monitorRoute(cli, port: port, identity: identity)
                 return
@@ -331,7 +347,7 @@ extension Monitor: RemoteWatch {}
                 while !Task.isCancelled {
                     try await Task.sleep(for: .seconds(30))
                     let routes = try await cli.routes()
-                    guard try routes.ready(host: identity.host, port: port) else { throw SetupError.failed }
+                    guard try routes.ready(host: identity.host, httpsPort: identity.httpsPort, localPort: port) else { throw SetupError.failed }
                 }
             } catch {
                 if !Task.isCancelled { self?.recover(cli, port: port, identity: identity) }

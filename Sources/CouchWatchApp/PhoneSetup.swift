@@ -39,6 +39,16 @@ struct PhoneSetup: View {
     @AppStorage("remote.host") private var host = ""
     @AppStorage("remote.login") private var login = ""
     @State private var manual = false
+    @State private var editedPort: String?
+    private var portText: String { editedPort ?? String(remote.suggestedHTTPSPort) }
+    private var httpsPort: UInt16? {
+        guard let port = UInt16(portText), port > 0 else { return nil }
+        return port
+    }
+    private var canStart: Bool {
+        guard let httpsPort else { return false }
+        return remote.routes?.occupied(httpsPort) != true
+    }
     @State private var extra: Extra?
     private enum Extra: String, Identifiable {
         case connection, install, sound
@@ -166,8 +176,8 @@ struct PhoneSetup: View {
                         Text("Connection details").font(.headline)
                         Label(identity.login, systemImage: "person.crop.circle")
                         Label(identity.host, systemImage: "laptopcomputer")
-                        if !isManual {
-                            Text("Private HTTPS uses port 443. Your Tailscale access rules stay unchanged.")
+                        if let port = remote.access?.httpsPort ?? httpsPort {
+                            Text("Private HTTPS uses port \(String(port)). Your Tailscale access rules stay unchanged.")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -212,6 +222,37 @@ struct PhoneSetup: View {
         }
     }
 
+    private var portSettings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("HTTPS port")
+                TextField("443", text: Binding(get: { portText }, set: { editedPort = $0 }))
+                    .accessibilityLabel("HTTPS port")
+                    .monospacedDigit().frame(width: 72)
+                    .disabled(remote.hasSavedPairing)
+                if let httpsPort, remote.routes?.occupied(httpsPort) == true {
+                    Text("In use").foregroundStyle(.orange)
+                    Button("Check again") { Task { await remote.detect() } }.buttonStyle(.link)
+                } else if editedPort == nil, remote.suggestedHTTPSPort != remote.preferredHTTPSPort {
+                    Text("Port \(String(remote.preferredHTTPSPort)) is in use.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if httpsPort == nil {
+                Text("Enter a port from 1 to 65535.").foregroundStyle(.orange)
+            } else if !canStart {
+                Text(remote.hasSavedPairing
+                     ? "To change ports, choose Options → Forget paired iPhone, then pair again."
+                     : "Choose another port. Existing Serve and Funnel routes will stay unchanged.")
+                    .foregroundStyle(.secondary)
+            }
+            if remote.routes?.hasRoutes == true || isManual {
+                Text("Only share this hostname with services you trust. Safari can send them your pairing cookie across ports.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder private var automatic: some View {
         if let identity = remote.detected {
             VStack(alignment: .leading, spacing: 8) {
@@ -222,13 +263,14 @@ struct PhoneSetup: View {
                 Text("Public certificate logs may show this Mac’s hostname.")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            portSettings
             HStack {
                 options
                 Spacer()
-                Button { remote.connect() } label: {
+                Button { remote.connect(httpsPort: httpsPort) } label: {
                     Text(remote.hasSavedPairing ? "Resume connection" : "Start connection").fontWeight(.semibold)
                         .padding(.horizontal, 17).frame(height: 36)
-                }.buttonStyle(PrimaryButtonStyle())
+                }.buttonStyle(PrimaryButtonStyle()).disabled(!canStart)
             }
         } else {
             Text("Connect this Mac to Tailscale. On your iPhone, sign in to Tailscale with the same account.")
@@ -274,17 +316,25 @@ struct PhoneSetup: View {
             manual = false
             Task { await remote.detect() }
         }.buttonStyle(.link)
-        Text("Use a dedicated HTTPS hostname. After enabling the local dashboard, run this command in Terminal. Stop it with Control-C before disabling access.")
+        portSettings
+        Text("Check that the port is free with `tailscale serve status`. Enable the local dashboard to see the Terminal command.")
             .fixedSize(horizontal: false, vertical: true)
-        Text("tailscale serve http://127.0.0.1:8080").font(.body.monospaced()).textSelection(.enabled)
         TextField("mac.tailnet.ts.net", text: $host)
         TextField("Phone owner’s Tailscale login", text: $login)
-        Button("Enable local dashboard") { remote.enable(host: host, login: login) }
-            .buttonStyle(.borderedProminent).disabled(host.isEmpty || login.isEmpty)
+        Button("Enable local dashboard") {
+            if let httpsPort { remote.enable(host: host, login: login, httpsPort: httpsPort) }
+        }.buttonStyle(.borderedProminent).disabled(host.isEmpty || login.isEmpty || !canStart)
     }
 
     @ViewBuilder private func connected(_ access: Access) -> some View {
         let paired = access.csrf != nil
+        if isManual {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Run in Terminal. Stop with Control-C before disabling access.")
+                Text("tailscale serve --https=\(String(access.httpsPort)) http://127.0.0.1:8080")
+                    .font(.callout.monospaced()).textSelection(.enabled)
+            }
+        }
         if let code = access.code {
             HStack(spacing: 20) {
                 ScanCode(address: access.pairingURL ?? access.dashboardURL).frame(width: 174, height: 174)

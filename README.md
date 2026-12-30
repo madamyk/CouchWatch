@@ -56,6 +56,16 @@ The bookmark opens the dashboard. The browser cookie proves the pairing. Use the
 
 If a control is missing after an update, reload Safari or reopen the Home Screen app. Check that the Mac says **Ready for your iPhone** or **Watch paused**, any selected deadline has not passed and Tailscale is connected. Use **Resume connection** if the Mac was offline at launch. A changed hostname, changed login or cleared cookie requires pairing again.
 
+### Sharing a Mac with another Tailscale service
+
+Leave the other service running. For a new pairing, **Set up iPhone** checks existing Serve and Funnel routes and suggests an unused **HTTPS port**. It starts with 443 and tries 8443, 9443 and 10443 if needed. You can enter another unused port before choosing **Start connection**. If your tailnet restricts ports, check that the iPhone can reach the selected TCP port on this Mac. CouchWatch leaves existing routes and access rules unchanged.
+
+Only share a hostname with trusted services. [Browsers share cookies across ports](https://www.rfc-editor.org/rfc/rfc6265#section-8.5), so another HTTPS service on the same hostname could receive the pairing cookie. Use a separate hostname if you don't trust every service there.
+
+The QR code includes the port automatically. Save the full dashboard address, including any port such as `:8443`. Reconnects stay on the paired port. If it becomes occupied, choose **Check again** after it becomes available. To switch ports, choose **Options → Forget paired iPhone** while disconnected or **Disable access** while connected. Pair again and replace your bookmark or Home Screen shortcut.
+
+For manual setup, check `tailscale serve status` first and use the command shown in setup. The HTTPS port faces the iPhone. The local dashboard still uses `127.0.0.1:8080`.
+
 ### Controls during a watch
 
 <p align="center">
@@ -119,9 +129,9 @@ Open **Activity** on the Mac or phone. The picker shows **Current session** whil
 
 ## Privacy and security
 
-The dashboard listens on loopback. CouchWatch starts [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) for private HTTPS on port 443. Certificate logs can reveal the Mac hostname. Keep public Funnel and router port forwarding off. Review tailnet access rules to limit which devices can reach the Mac. CouchWatch leaves those rules unchanged.
+The dashboard listens on loopback. CouchWatch starts [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) for private HTTPS on the selected port (443 by default). Certificate logs can reveal the Mac hostname. Keep public Funnel and router port forwarding off. Review tailnet access rules to limit which devices can reach the Mac. CouchWatch leaves those rules unchanged.
 
-The app checks the requested hostname and Tailscale login. The QR carries a one-use token in the URL fragment. Pairing expires after two minutes or five failed attempts. A paired browser uses a Secure, HttpOnly, SameSite=Strict cookie. The Mac stores a verifier in Keychain when available. Control requests also check origin and a CSRF token. Use **Options → Disable access** to revoke pairing and stop the app-managed connection. A manually started Serve process must be stopped separately.
+The app checks the requested hostname, port and Tailscale login. The QR carries a one-use token in the URL fragment. Pairing expires after two minutes or five failed attempts. A paired browser uses a Secure, HttpOnly, SameSite=Strict cookie. The Mac stores a verifier in Keychain when available. Control requests also check origin and a CSRF token. Use **Options → Disable access** to revoke pairing and stop the app-managed connection. A manually started Serve process must be stopped separately.
 
 Detection runs on the Mac. The app keeps live media segments in memory and requires the visible dashboard to renew a 15-second stream lease. If video encoding fails, the dashboard can fall back to stills without live audio. CouchWatch does not save continuous video or audio.
 

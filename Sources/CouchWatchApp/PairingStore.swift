@@ -9,6 +9,8 @@ struct SavedPairing: Codable, Equatable, Sendable {
     let login: String
     let verifier: Data
     var push: PushSubscription? = nil
+    // Older pairings always used the default HTTPS port.
+    var httpsPort: UInt16? = nil
 }
 
 protocol PairingStorage: Sendable {
@@ -69,8 +71,14 @@ struct PairingKeychain: PairingStorage {
     private let key = "remote.pairingID"
     private let pushID = "remote.pushID"
     private let muteDeadline = "remote.pushMutedUntil"
+    private let portKey = "remote.httpsPort"
     private let resumeKey = "remote.resume"
     private var id: String? { defaults.string(forKey: key) }
+    // Show the saved port in setup without prompting for Keychain access.
+    var httpsPort: UInt16 {
+        guard let port = UInt16(exactly: defaults.integer(forKey: portKey)), port != 0 else { return 443 }
+        return port
+    }
     var hasPairing: Bool { id != nil }
     var hasResumePreference: Bool { defaults.object(forKey: resumeKey) != nil }
     var resumeOnLaunch: Bool {
@@ -137,6 +145,7 @@ struct PairingKeychain: PairingStorage {
         // locked or the app exits before a queued delete can finish.
         let expected = value?.id.uuidString
         defaults.set(expected, forKey: key)
+        if let value { defaults.set(Int(value.httpsPort ?? 443), forKey: portKey) }
         defaults.set(value?.push?.id.uuidString, forKey: pushID)
         defaults.removeObject(forKey: muteDeadline)
         if value == nil { resumeOnLaunch = false }

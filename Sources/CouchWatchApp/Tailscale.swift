@@ -2,13 +2,14 @@ import Foundation
 import AppKit
 
 enum SetupError: LocalizedError {
-    case offline, identity, status, conflict, failed, timeout, changed
+    case offline, identity, status, conflict(UInt16), pairedPort(UInt16), failed, timeout, changed
     var errorDescription: String? {
         switch self {
         case .offline: return "Open Tailscale, sign in and connect this Mac. Then check again."
         case .identity: return "Couldn’t find this Mac’s Tailscale name or account. Check MagicDNS or use manual setup."
         case .status: return "Couldn’t verify Tailscale Serve settings. Check the Tailscale app is up to date."
-        case .conflict: return "Another Serve or Funnel route uses port 443. CouchWatch left it unchanged. Use a dedicated hostname for CouchWatch."
+        case .conflict(let port): return "Another Serve or Funnel route uses port \(port). CouchWatch left it unchanged. Check again or choose a different HTTPS port."
+        case .pairedPort(let port): return "Your iPhone is paired on port \(port). To change ports, forget the pairing in Options and pair again."
         case .failed: return "Tailscale Serve stopped. Check your connection and HTTPS settings, then try again."
         case .timeout: return "Serve didn’t become ready. Check HTTPS approval in Tailscale and try again."
         case .changed: return "Your Tailscale account or Mac name changed. Check again before starting."
@@ -85,8 +86,8 @@ struct TailscaleCLI {
         try ServeRoutes(await query(["serve", "status", "--json"], failure: .status))
     }
 
-    func foreground(port: UInt16) -> Process {
-        process(["serve", "--https=443", Self.target(port)])
+    func foreground(httpsPort: UInt16, localPort: UInt16) -> Process {
+        process(["serve", "--https=\(httpsPort)", Self.target(localPort)])
     }
 
     static func target(_ port: UInt16) -> String { "http://127.0.0.1:\(port)" }
@@ -116,9 +117,13 @@ struct ServeRoutes {
         let AllowFunnel: [String: Bool]?
         let Foreground: [String: Config]?
 
-        var occupies443: Bool {
-            TCP?["443"] != nil || Web?.keys.contains(where: { $0.hasSuffix(":443") }) == true ||
-                AllowFunnel?.contains(where: { $0.key.hasSuffix(":443") && $0.value }) == true
+        func allowsFunnel(_ port: UInt16) -> Bool {
+            AllowFunnel?.contains { $0.key.hasSuffix(":\(port)") && $0.value } == true
+        }
+
+        func occupies(_ port: UInt16) -> Bool {
+            TCP?[String(port)] != nil || Web?.keys.contains { $0.hasSuffix(":\(port)") } == true ||
+                allowsFunnel(port)
         }
     }
     private let configs: [Config]
@@ -130,20 +135,37 @@ struct ServeRoutes {
         } catch { throw SetupError.status }
     }
 
-    func requireAvailable() throws {
-        if configs.contains(where: \.occupies443) { throw SetupError.conflict }
+    var hasRoutes: Bool {
+        configs.contains { config in
+            config.TCP?.isEmpty == false || config.Web?.isEmpty == false ||
+                config.AllowFunnel?.values.contains(true) == true
+        }
     }
 
-    func ready(host: String, port: UInt16) throws -> Bool {
-        let active = configs.filter(\.occupies443)
+    func occupied(_ port: UInt16) -> Bool {
+        configs.contains { $0.occupies(port) }
+    }
+
+    func suggestedPort(preferred: UInt16) -> UInt16 {
+        if !occupied(preferred) { return preferred }
+        return [443, 8443, 9443, 10443].first { !occupied($0) } ?? preferred
+    }
+
+    func requireAvailable(_ port: UInt16) throws {
+        if occupied(port) { throw SetupError.conflict(port) }
+    }
+
+    func ready(host: String, httpsPort: UInt16, localPort: UInt16) throws -> Bool {
+        let active = configs.filter { $0.occupies(httpsPort) }
         guard let config = active.first else { return false }
-        let endpoints = config.Web?.filter { $0.key.hasSuffix(":443") }
-        guard active.count == 1, config.TCP?["443"]?.HTTPS == true,
-              config.AllowFunnel?.contains(where: { $0.key.hasSuffix(":443") && $0.value }) != true,
-              endpoints?.count == 1, let handlers = endpoints?[host + ":443"]?.Handlers,
+        let endpoints = config.Web?.filter { $0.key.hasSuffix(":\(httpsPort)") }
+        let target = TailscaleCLI.target(localPort)
+        guard active.count == 1, config.TCP?[String(httpsPort)]?.HTTPS == true,
+              !config.allowsFunnel(httpsPort),
+              endpoints?.count == 1, let handlers = endpoints?["\(host):\(httpsPort)"]?.Handlers,
               handlers.count == 1, let proxy = handlers["/"]?.Proxy,
-              [TailscaleCLI.target(port), TailscaleCLI.target(port) + "/"].contains(proxy)
-        else { throw SetupError.conflict }
+              proxy == target || proxy == target + "/"
+        else { throw SetupError.conflict(httpsPort) }
         return true
     }
 }
@@ -155,8 +177,8 @@ struct ServeRoutes {
     private var pending = Data()
     private var stopped = false
 
-    init(cli: TailscaleCLI, port: UInt16) {
-        process = cli.foreground(port: port)
+    init(cli: TailscaleCLI, httpsPort: UInt16, localPort: UInt16) {
+        process = cli.foreground(httpsPort: httpsPort, localPort: localPort)
     }
 
     func start(onApproval: @escaping (URL) -> Void, onExit: @escaping () -> Void) throws {

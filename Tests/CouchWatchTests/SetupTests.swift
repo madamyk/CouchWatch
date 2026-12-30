@@ -46,18 +46,49 @@ final class SetupTests: XCTestCase {
     func testRoutes() throws {
         for empty in ["{}", "null", #"{"TCP":{"8000":{"HTTP":true}}}"#] {
             let routes = try ServeRoutes(Data(empty.utf8))
-            XCTAssertNoThrow(try routes.requireAvailable())
-            XCTAssertFalse(try routes.ready(host: "mac.home.ts.net", port: 49152))
+            XCTAssertNoThrow(try routes.requireAvailable(443))
+            XCTAssertFalse(try routes.ready(host: "mac.home.ts.net", httpsPort: 443, localPort: 49152))
         }
         let routes = try ServeRoutes(Data(config.utf8))
-        XCTAssertThrowsError(try routes.requireAvailable())
-        XCTAssertTrue(try routes.ready(host: "mac.home.ts.net", port: 49152))
-        XCTAssertThrowsError(try routes.ready(host: "other.home.ts.net", port: 49152))
-        XCTAssertThrowsError(try routes.ready(host: "mac.home.ts.net", port: 49153))
+        XCTAssertThrowsError(try routes.requireAvailable(443))
+        XCTAssertTrue(try routes.ready(host: "mac.home.ts.net", httpsPort: 443, localPort: 49152))
+        XCTAssertThrowsError(try routes.ready(host: "other.home.ts.net", httpsPort: 443, localPort: 49152))
+        XCTAssertThrowsError(try routes.ready(host: "mac.home.ts.net", httpsPort: 443, localPort: 49153))
         let funnel = config.replacingOccurrences(of: #""Foreground":"#, with:
             #""AllowFunnel":{"mac.home.ts.net:443":true},"Foreground":"#)
-        XCTAssertThrowsError(try ServeRoutes(Data(funnel.utf8)).ready(host: "mac.home.ts.net", port: 49152))
+        XCTAssertThrowsError(try ServeRoutes(Data(funnel.utf8)).ready(host: "mac.home.ts.net", httpsPort: 443, localPort: 49152))
         XCTAssertThrowsError(try ServeRoutes(Data("not JSON".utf8)))
+    }
+
+    func testPortSuggestionsRespectForegroundWebTCPAndFunnel() throws {
+        let routes = try ServeRoutes(Data(config.utf8))
+        XCTAssertEqual(routes.suggestedPort(preferred: 443), 9443)
+        XCTAssertEqual(routes.suggestedPort(preferred: 12345), 12345)
+        for setting in [#""Web":{"mac.home.ts.net:8443":{}}"#,
+                        #""AllowFunnel":{"mac.home.ts.net:8443":true}"#,
+                        #""Foreground":{"other":{"TCP":{"8443":{"TCPForward":"localhost:1234"}}}}"#] {
+            let other = try ServeRoutes(Data("{\(setting)}".utf8))
+            XCTAssertTrue(other.hasRoutes)
+            XCTAssertThrowsError(try other.requireAvailable(8443))
+            XCTAssertNoThrow(try other.requireAvailable(443))
+        }
+        let publicRoute = config.replacingOccurrences(of: "8443", with: "8000")
+            .replacingOccurrences(of: "443", with: "8443")
+            .replacingOccurrences(of: #""Web":"#, with: #""AllowFunnel":{"mac.home.ts.net:8443":true},"Web":"#)
+        let funnel = try ServeRoutes(Data(publicRoute.utf8))
+        XCTAssertThrowsError(try funnel.ready(host: "mac.home.ts.net", httpsPort: 8443, localPort: 49152))
+    }
+
+    func testLegacyPairingOnlyRestoresOnDefaultPort() throws {
+        let host = "mac.home.ts.net"
+        let login = "me@example.org"
+        let legacy = SavedPairing(id: UUID(), host: host, login: login, verifier: Data(repeating: 1, count: 32))
+        let saved = try JSONDecoder().decode(SavedPairing.self, from: JSONEncoder().encode(legacy))
+        var original = try XCTUnwrap(Access(host: host, login: login))
+        var alternate = try XCTUnwrap(Access(host: host, login: login, httpsPort: 8443))
+        XCTAssertTrue(original.restore(saved))
+        XCTAssertFalse(alternate.restore(saved))
+        XCTAssertNil(Access(host: host, login: login, httpsPort: 0))
     }
 
     func testConsentLink() {
@@ -69,12 +100,15 @@ final class SetupTests: XCTestCase {
         }
     }
 
-    @MainActor private func withServe(restoring store: PairingStore? = nil, _ body: (Remote, URL) async throws -> Void) async throws {
+    @MainActor private func withServe(restoring store: PairingStore? = nil, busy443: Bool = false,
+                                      selectedPort: UInt16? = nil,
+                                      _ body: (Remote, URL) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let command = folder.appendingPathComponent("mock-tailscale")
         let marker = folder.appendingPathComponent("stopped")
+        let existing = busy443 ? #""TCP":{"443":{"HTTPS":true}},"AllowFunnel":{"mac.home.ts.net:443":true},"# : ""
         let script = """
         #!/bin/sh
         set -eu
@@ -87,13 +121,17 @@ final class SetupTests: XCTestCase {
           ;;
           'serve status --json')
             if test -f destination; then
-              echo '{"Foreground":{"test":{"TCP":{"443":{"HTTPS":true}},"Web":{"mac.home.ts.net:443":{"Handlers":{"/":{"Proxy":"'$(cat destination)'"}}}}}}}'
+              port=$(cat port)
+              echo '{\(existing)"Foreground":{"test":{"TCP":{"'$port'":{"HTTPS":true}},"Web":{"mac.home.ts.net:'$port'":{"Handlers":{"/":{"Proxy":"'$(cat destination)'"}}}}}}}'
+            elif test -f busy; then
+              echo '{\(existing)"Foreground":{"other":{"TCP":{"8443":{"HTTPS":true}}}}}'
             else
-              echo '{}'
+              echo '{\(existing)"Foreground":{}}'
             fi
           ;;
-          'serve --https=443 http://127.0.0.1:'*)
+          'serve --https='*' http://127.0.0.1:'*)
             trap 'touch stopped; exit 0' INT TERM
+            echo "${2#--https=}" > port
             echo "$3" > destination
             echo 'https://login.tailscale.com/f/serve' >&2
             n=0
@@ -129,7 +167,20 @@ final class SetupTests: XCTestCase {
             XCTAssertEqual(detected.mac, .done("Connected"))
             XCTAssertEqual(detected.access, .current("Next"))
             XCTAssertEqual(detected.phone, .waiting)
-            remote.connect()
+            if busy443 {
+                XCTAssertEqual(remote.suggestedHTTPSPort, 8443)
+                // Simulate another foreground process taking the suggested port after detection.
+                let busy = folder.appendingPathComponent("busy")
+                try Data().write(to: busy)
+                remote.connect(httpsPort: 8443)
+                for _ in 0..<70 where remote.starting { try await Task.sleep(for: .milliseconds(50)) }
+                XCTAssertFalse(remote.listening)
+                XCTAssertEqual(remote.message, SetupError.conflict(8443).localizedDescription)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("port").path))
+                try FileManager.default.removeItem(at: busy)
+                await remote.detect()
+            }
+            remote.connect(httpsPort: selectedPort)
         }
         for _ in 0..<70 where remote.starting { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(remote.listening, remote.message ?? "No local listener")
@@ -148,6 +199,63 @@ final class SetupTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @MainActor func testSharedMacKeepsOtherRouteAndChecksExactOrigin() async throws {
+        try await withServe(busy443: true) { remote, folder in
+            let url = "https://mac.home.ts.net:8443/"
+            XCTAssertEqual(remote.access?.dashboardURL, url)
+            XCTAssertTrue(try XCTUnwrap(remote.access?.pairingURL).hasPrefix(url + "#pair="))
+            var fields = ["X-Pair-Code": try XCTUnwrap(remote.access?.code)]
+            fields["Host"] = "mac.home.ts.net:8443"
+            XCTAssertEqual(remote.respond(try request("POST /pair", fields)).status, 403)
+            fields["Origin"] = "https://mac.home.ts.net:8443"
+            XCTAssertEqual(remote.respond(try request("POST /pair", fields)).status, 204)
+            XCTAssertEqual(remote.respond(try request("GET /")).status, 403)
+            XCTAssertEqual(remote.respond(try request("GET /", fields)).status, 200)
+
+            let offline = try await disconnect(remote, in: folder)
+            let busy = folder.appendingPathComponent("busy")
+            try Data().write(to: busy)
+            try FileManager.default.removeItem(at: offline)
+            for _ in 0..<50 where remote.message == nil { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(remote.message, SetupError.conflict(8443).localizedDescription)
+            XCTAssertFalse(remote.listening)
+            try FileManager.default.removeItem(at: busy)
+            for _ in 0..<100 where remote.reconnecting { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(remote.listening)
+            XCTAssertEqual(remote.access?.dashboardURL, url)
+            XCTAssertNil(remote.access?.code)
+        }
+    }
+
+    @MainActor func testCustomPortResumesWhenDefaultIsFree() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = TestStorage()
+        let store = PairingStore(defaults: defaults, storage: storage)
+        var saved: SavedPairing?
+        try await withServe(restoring: store, selectedPort: 12345) { remote, _ in
+            let fields = ["Host": "mac.home.ts.net:12345", "Origin": "https://mac.home.ts.net:12345",
+                          "X-Pair-Code": try XCTUnwrap(remote.access?.code)]
+            XCTAssertEqual(remote.respond(try request("POST /pair", fields)).status, 204)
+            for _ in 0..<100 where remote.savingPairing { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(store.httpsPort, 12345)
+            saved = try await store.load()
+        }
+        // The helper disables access at teardown. Reinstall the saved record for launch.
+        let record = try XCTUnwrap(saved)
+        XCTAssertEqual(record.httpsPort, 12345)
+        let success = await withCheckedContinuation { continuation in
+            store.replace(with: record) { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(success)
+        store.resumeOnLaunch = true
+        try await withServe(restoring: PairingStore(defaults: defaults, storage: storage)) { remote, _ in
+            XCTAssertEqual(remote.access?.dashboardURL, "https://mac.home.ts.net:12345/")
+            XCTAssertEqual(remote.access?.pairing?.id, record.id)
+        }
     }
 
     @MainActor func testManagedPairingDefaultsToResumeAndPreservesOptOut() async throws {
@@ -185,7 +293,7 @@ final class SetupTests: XCTestCase {
         }
     }
 
-    @MainActor func testManagedRelaunchResumesOnlyWhenRequested() async throws {
+    @MainActor func testLegacyManagedRelaunchResumesOnlyWhenRequested() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -195,11 +303,14 @@ final class SetupTests: XCTestCase {
         account.issue()
         let pair = account.pair(try request("POST /pair", ["X-Pair-Code":try XCTUnwrap(account.code)]))
         let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        // Recreate the previous release's Keychain record and defaults, with no port keys.
         let saved = try XCTUnwrap(account.pairing)
+        let legacy = SavedPairing(id: saved.id, host: saved.host, login: saved.login, verifier: saved.verifier)
         let success = await withCheckedContinuation { continuation in
-            store.replace(with: saved) { continuation.resume(returning: $0) }
+            store.replace(with: legacy) { continuation.resume(returning: $0) }
         }
         XCTAssertTrue(success)
+        defaults.removeObject(forKey: "remote.httpsPort")
         let initial = Remote(pairings: store, locateCLI: { XCTFail("Unexpected automatic connection"); return nil })
         await initial.resumeIfRequested()
         XCTAssertFalse(initial.listening)
@@ -207,6 +318,10 @@ final class SetupTests: XCTestCase {
         store.resumeOnLaunch = true
         let reloaded = PairingStore(defaults: defaults, storage: storage)
         try await withServe(restoring: reloaded) { remote, _ in
+            XCTAssertEqual(remote.access?.dashboardURL, "https://mac.home.ts.net/")
+            XCTAssertEqual(remote.access?.pairing?.id, legacy.id)
+            let unchanged = try await reloaded.load()
+            XCTAssertEqual(unchanged, legacy)
             let watch = SimulatedWatch()
             remote.monitor = watch
             XCTAssertFalse(remote.dashboardActive)
