@@ -103,7 +103,7 @@ struct CouchWatchSettings: View {
         .flatMap { NSImage(contentsOf: $0) }
 
     private var showZara: Bool { monitor.dogName.lowercased() == "zara" }
-    private let contentWidth: CGFloat = 1040
+    private let contentWidth: CGFloat = 1220
 
     private enum Page: String {
         case general = "General"
@@ -111,24 +111,34 @@ struct CouchWatchSettings: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 22) {
-                    column(.general) { general }
-                    column(.monitoring) { monitoring }
+        GeometryReader { bounds in
+            let layout = SettingsLayout(size: bounds.size)
+            ScrollView {
+                VStack(spacing: layout.gap) {
+                    HStack(alignment: .top, spacing: layout.gap) {
+                        column(.general, layout: layout) { general(layout) }
+                        column(.monitoring, layout: layout) { monitoring }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .environment(\.settingsLayout, layout)
+                    if updates.enabled {
+                        softwareUpdates
+                    } else {
+                        Text("CouchWatch " + AppVersion.label)
+                            .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                footer.padding(.horizontal, 6)
+                .frame(maxWidth: contentWidth)
+                .padding(.horizontal, bounds.size.width < 1100 ? 18 : 32)
+                .padding(.vertical, layout.gap)
+                .frame(maxWidth: .infinity, minHeight: max(0, bounds.size.height - layout.gap))
             }
-            .frame(maxWidth: contentWidth)
-            .padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .overlay {
             GeometryReader { bounds in
                 // Keep the photo in the left margin, even when the controls scroll.
-                let margin = max(32, (bounds.size.width - contentWidth) / 2)
+                let margin = max(18, (bounds.size.width - contentWidth) / 2)
                 ZStack(alignment: .bottomLeading) {
                     if showZara, let photo = Self.zara {
                         Image(nsImage: photo).resizable().scaledToFit()
@@ -147,8 +157,8 @@ struct CouchWatchSettings: View {
         .tint(palette.accent)
     }
 
-    private func column(_ section: Page, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
+    private func column(_ section: Page, layout: SettingsLayout, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: layout.compact ? 10 : 20) {
             HStack(spacing: 10) {
                 Image(systemName: section == .general ? "gearshape.fill" : "pawprint.fill")
                     .font(.system(size: 17, weight: .semibold))
@@ -159,11 +169,19 @@ struct CouchWatchSettings: View {
                 Text(section.rawValue)
                     .font(.system(size: 21, weight: .bold, design: .rounded))
                     .accessibilityAddTraits(.isHeader)
+                if section == .monitoring {
+                    Spacer()
+                    Button { monitor.showingLogs = true } label: {
+                        Label("Show Logs", systemImage: "list.bullet.rectangle")
+                    }
+                    .buttonStyle(.plain).foregroundStyle(palette.accent).font(.callout)
+                    .help("Show Logs (⌥⌘L)")
+                }
             }
             content()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(24)
+        .padding(layout.short ? 9 : layout.compact ? 12 : 24)
         .background(palette.sidebar, in: RoundedRectangle(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.07))
@@ -171,83 +189,93 @@ struct CouchWatchSettings: View {
         }
     }
 
-    private var footer: some View {
-        HStack {
-            Button { monitor.showingLogs = true } label: {
-                Label("Show Logs", systemImage: "list.bullet.rectangle")
+    private var softwareUpdates: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 34, height: 34)
+                    .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Software updates").font(.headline)
+                    HStack(spacing: 6) {
+                        Text(AppVersion.label).monospacedDigit().foregroundStyle(.secondary)
+                        Text("·").foregroundStyle(.secondary)
+                        Link("Release notes", destination: URL(string: "https://github.com/madamyk/CouchWatch/releases")!)
+                            .foregroundStyle(palette.accent)
+                    }
+                    .font(.callout)
+                }
+                Spacer(minLength: 0)
+                Toggle("Check daily", isOn: Binding(get: { updates.automaticChecks }, set: updates.setAutomaticChecks))
+                    .accessibilityLabel("Check daily for updates")
+                    .help("Check GitHub for signed CouchWatch updates every day.")
+                Toggle("Download and install on quit", isOn: Binding(
+                    get: { updates.automaticChecks && updates.automaticDownloads },
+                    set: updates.setAutomaticDownloads))
+                    .disabled(!updates.automaticChecks)
+                Button(updates.actionTitle, action: updates.check)
+                    .buttonStyle(PrimaryButtonStyle(updates.readyVersion == nil ? .secondary : .primary, compact: true))
+                    .font(.callout)
+                    .disabled(!updates.canCheck || !monitor.canRestartForUpdate)
             }
-            .buttonStyle(.plain).foregroundStyle(palette.accent)
-            .help("Show Logs (⌥⌘L)")
-            Spacer()
-            Text("CouchWatch " + AppVersion.label)
-                .monospacedDigit().foregroundStyle(.secondary)
+            .toggleStyle(.switch).controlSize(.small)
+            if !monitor.canRestartForUpdate {
+                hint("Updates can download now. Restart after setup or monitoring ends and your session is saved.")
+            }
         }
-        .font(.callout).padding(.vertical, 14)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(palette.sidebar, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.07)).allowsHitTesting(false) }
     }
 
-    @ViewBuilder private var general: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("Dog’s name").font(.headline)
-            TextField("Optional", text: Binding(
-                get: { monitor.dogName },
-                set: { monitor.dogName = String($0.prefix(40)) }
-            ))
-            .accessibilityLabel("Dog’s name")
-            .textFieldStyle(.plain).focused($editingName)
-            .onSubmit { editingName = false }
-            .padding(.horizontal, 12).frame(height: 36)
-            .background(palette.inset, in: RoundedRectangle(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9).strokeBorder(editingName ? palette.accent : Color.primary.opacity(0.14))
-                    .allowsHitTesting(false)
+    @ViewBuilder private func general(_ layout: SettingsLayout) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 16) {
+                Text("Dog’s name").font(.headline).fixedSize()
+                TextField("Optional", text: Binding(
+                    get: { monitor.dogName },
+                    set: { monitor.dogName = String($0.prefix(40)) }
+                ))
+                .accessibilityLabel("Dog’s name")
+                .textFieldStyle(.plain).focused($editingName)
+                .onSubmit { editingName = false }
+                .padding(.horizontal, 12).frame(height: 36)
+                .background(palette.inset, in: RoundedRectangle(cornerRadius: 9))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9).strokeBorder(editingName ? palette.accent : Color.primary.opacity(0.14))
+                        .allowsHitTesting(false)
+                }
             }
             hint("“" + DogObservation.onCouch.text(name: monitor.dogName, area: monitor.areas.first?.name ?? "Couch") + "”")
         }
 
-        Divider()
-        AppearanceSettings()
-        Divider()
+        if !layout.short { Divider() }
+        AppearanceSettings(compact: layout.compact)
+        if !layout.short { Divider() }
 
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: Binding(
-                get: { !hidden },
-                set: { show in
-                    if NSApp.setActivationPolicy(show ? .regular : .accessory) {
-                        hidden = !show
-                        if show { CouchWatchDelegate.applyDockIcon() }
-                        NSApp.activate()
-                    }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Mac preferences").font(.headline)
+            SettingsGroup {
+                SettingsPair {
+                    SettingsToggle(title: "Show in Dock", symbol: "dock.rectangle", isOn: Binding(
+                        get: { !hidden },
+                        set: { show in
+                            if NSApp.setActivationPolicy(show ? .regular : .accessory) {
+                                hidden = !show
+                                if show { CouchWatchDelegate.applyDockIcon() }
+                                NSApp.activate()
+                            }
+                        }
+                    ))
+                    .help("The paw menu stays available in the menu bar.")
+                } right: {
+                    SettingsToggle(title: "Keep display awake", symbol: "sun.max", isOn: $monitor.keepDisplayAwake)
                 }
-            )) {
-                Label("Show in Dock", systemImage: "dock.rectangle")
-                    .fontWeight(.medium).frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(.switch).controlSize(.small)
-            hint("The paw menu stays available in the menu bar.")
-        }
-        DisplaySettings(monitor: monitor)
-        if updates.enabled {
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Software updates").font(.headline)
-                SettingsGroup {
-                    SettingsToggle(title: "Check daily for updates", symbol: "arrow.triangle.2.circlepath",
-                                   isOn: Binding(get: { updates.automaticChecks }, set: updates.setAutomaticChecks))
-                    Divider().padding(.leading, 28)
-                    SettingsToggle(title: "Download and install on quit", symbol: "arrow.down.circle",
-                                   isOn: Binding(get: { updates.automaticChecks && updates.automaticDownloads },
-                                                 set: updates.setAutomaticDownloads))
-                        .disabled(!updates.automaticChecks)
-                }
-                HStack {
-                    Button(updates.actionTitle, action: updates.check)
-                        .disabled(!updates.canCheck || !monitor.canRestartForUpdate)
-                    Spacer()
-                    Link("Release notes", destination: URL(string: "https://github.com/madamyk/CouchWatch/releases")!)
-                }
-                hint(monitor.canRestartForUpdate
-                     ? "CouchWatch checks GitHub for signed updates when automatic checks are on."
-                     : "Updates can download in the background. Restart is available after setup or monitoring ends and your session is saved.")
             }
+            DisplayHint(keepAwake: monitor.keepDisplayAwake)
         }
     }
 
@@ -257,13 +285,15 @@ struct CouchWatchSettings: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Saved media").font(.headline)
             SettingsGroup {
-                SettingsToggle(title: "Save exit photos", symbol: "photo", isOn: $monitor.saveExitPhotos)
-                    .help("Save a photo when a visit ends. Exit photos are visible in Mac Activity.")
-                Divider().padding(.leading, 28)
-                SettingsToggle(title: "Save sound clips", symbol: "waveform", isOn: $monitor.saveSoundClips)
-                    .help("Save up to 5 seconds per detected episode for playback on your Mac and paired iPhone.")
+                SettingsPair {
+                    SettingsToggle(title: "Save exit photos", symbol: "photo", isOn: $monitor.saveExitPhotos)
+                        .help("Save a photo when a visit ends. Exit photos are visible in Mac Activity.")
+                } right: {
+                    SettingsToggle(title: "Save sound clips", symbol: "waveform", isOn: $monitor.saveSoundClips)
+                        .help("Save up to 5 seconds per detected episode for playback on your Mac and paired iPhone.")
+                }
             }
-            hint("Clips last up to 5 seconds. Media expires after 24 hours, or 7 days when archived.")
+            hint("Clips last up to 5s. Media expires after 24h or 7 days if archived.")
         }
     }
 
@@ -276,6 +306,16 @@ struct CouchWatchSettings: View {
 private struct NotificationSettings: View {
     @ObservedObject var monitor: Monitor
     @ObservedObject var push: WebPush
+
+    private func areaToggle(_ area: WatchArea) -> some View {
+        SettingsToggle(title: "Entered " + area.name, symbol: "rectangle.dashed", isOn: Binding(
+            get: { monitor.alerts.areaIDs.contains(area.id) },
+            set: { enabled in
+                if enabled { monitor.alerts.areaIDs.insert(area.id) }
+                else { monitor.alerts.areaIDs.remove(area.id) }
+            }
+        ))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -299,24 +339,28 @@ private struct NotificationSettings: View {
                 }
             }
             SettingsGroup {
-                SettingsToggle(title: "Barking", symbol: DogSound.Kind.bark.symbol, isOn: $monitor.alerts.barking)
-                Divider().padding(.leading, 28)
-                SettingsToggle(title: "Whimpering & howling", symbol: DogSound.Kind.whimper.symbol,
-                               isOn: $monitor.alerts.whimperingAndHowling)
-                ForEach(monitor.areas) { area in
-                    Divider().padding(.leading, 28)
-                    SettingsToggle(title: "Entered " + area.name, symbol: "rectangle.dashed", isOn: Binding(
-                        get: { monitor.alerts.areaIDs.contains(area.id) },
-                        set: { enabled in
-                            if enabled { monitor.alerts.areaIDs.insert(area.id) }
-                            else { monitor.alerts.areaIDs.remove(area.id) }
+                SettingsPair {
+                    SettingsToggle(title: "Barking", symbol: DogSound.Kind.bark.symbol, isOn: $monitor.alerts.barking)
+                } right: {
+                    SettingsToggle(title: "Whimpering & howling", symbol: DogSound.Kind.whimper.symbol,
+                                   isOn: $monitor.alerts.whimperingAndHowling)
+                }
+                ForEach(Array(stride(from: 0, to: monitor.areas.count, by: 2)), id: \.self) { index in
+                    Divider()
+                    if index + 1 < monitor.areas.count {
+                        SettingsPair {
+                            areaToggle(monitor.areas[index])
+                        } right: {
+                            areaToggle(monitor.areas[index + 1])
                         }
-                    ))
+                    } else {
+                        areaToggle(monitor.areas[index]).font(.callout)
+                    }
                 }
             }
             Text(push.subscription == nil
-                 ? "Enable notifications on your paired iPhone. Alerts require the corresponding detection above."
-                 : "Alerts require the corresponding detection above. Repeats are muted for one minute per sound or area.")
+                 ? "Enable alerts on your iPhone and matching detection above."
+                 : "Enable matching detection above. Repeats are muted for 1 min.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -331,12 +375,19 @@ struct DisplaySettings: View {
                 SettingsToggle(title: "Keep display awake", symbol: "sun.max",
                                isOn: $monitor.keepDisplayAwake)
             }
-            Text(monitor.keepDisplayAwake
-                 ? "Keeps the display on for sessions started on this Mac. You can still lock it manually."
-                 : "macOS controls display sleep and locking. Monitoring continues with the lid open.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            DisplayHint(keepAwake: monitor.keepDisplayAwake)
         }
+    }
+}
+
+private struct DisplayHint: View {
+    let keepAwake: Bool
+    var body: some View {
+        Text(keepAwake
+             ? "Applies to sessions started on this Mac. You can still lock it."
+             : "The display can sleep while monitoring with the lid open.")
+            .font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -346,25 +397,24 @@ struct VisitTrackingSettings: View {
     @ObservedObject var monitor: Monitor
     let mode: Mode
 
-    private var showInterval: Bool {
-        mode == .settings || (monitor.trackingEnabled && !monitor.startingApprovedWatch)
+    private var tracking: some View {
+        SettingsToggle(title: "Track visits", symbol: "pawprint.fill", isOn: $monitor.trackingEnabled)
+            .disabled(monitor.startingApprovedWatch || (!monitor.canTrack && !monitor.trackingEnabled))
+    }
+
+    private var interval: some View {
+        DetectionIntervalPicker(monitor: monitor)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Check interval")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SettingsToggle(title: "Track visits", symbol: "pawprint.fill", isOn: $monitor.trackingEnabled)
-                .disabled(monitor.startingApprovedWatch || (!monitor.canTrack && !monitor.trackingEnabled))
-            if showInterval {
-                DetectionIntervalPicker(monitor: monitor)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Check interval")
-                if mode == .settings {
-                    Text(monitor.trackingEnabled
-                        ? "Visits take about \(monitor.detectionInterval.rawValue)s to confirm."
-                        : "Applies when you turn on tracking.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .help("Two checks confirm arrival and three confirm departure. Longer intervals can miss short visits.")
-                }
+        if mode == .settings {
+            SettingsPair { tracking } right: { interval }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                tracking
+                if monitor.trackingEnabled && !monitor.startingApprovedWatch { interval }
             }
         }
     }
@@ -415,11 +465,21 @@ struct DetectionSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Detection").font(.headline)
+            HStack {
+                Text("Detection").font(.headline)
+                if mode == .settings {
+                    Spacer()
+                    Text(monitor.trackingEnabled
+                        ? "Visits take about \(monitor.detectionInterval.rawValue)s to confirm."
+                        : "The interval applies when you turn on tracking.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .help("Two checks confirm arrival and three confirm departure. Longer intervals can miss short visits.")
+                }
+            }
             SettingsGroup {
                 VisitTrackingSettings(monitor: monitor, mode: mode)
-                Divider().padding(.leading, 28)
-                SoundDetectionRows(monitor: monitor)
+                Divider().padding(.leading, mode == .settings ? 0 : 28)
+                SoundDetectionRows(monitor: monitor, paired: mode == .settings)
             }
             if let issue = monitor.soundIssue {
                 Text(issue).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -432,11 +492,18 @@ struct DetectionSettings: View {
 
 struct SoundDetectionRows: View {
     @ObservedObject var monitor: Monitor
+    var paired = false
 
     var body: some View {
-        soundToggle(.detectBarks, "Barking", symbol: DogSound.Kind.bark.symbol)
-        Divider().padding(.leading, 28)
-        soundToggle(.detectWhimpersAndHowls, "Whimpering & howling", symbol: DogSound.Kind.whimper.symbol)
+        let bark = soundToggle(.detectBarks, "Barking", symbol: DogSound.Kind.bark.symbol)
+        let whimper = soundToggle(.detectWhimpersAndHowls, "Whimpering & howling", symbol: DogSound.Kind.whimper.symbol)
+        if paired {
+            SettingsPair { bark } right: { whimper }
+        } else {
+            bark
+            Divider().padding(.leading, 28)
+            whimper
+        }
     }
 
     private func soundToggle(_ setting: Monitor.SoundSetting, _ title: String, symbol: String) -> some View {
@@ -448,18 +515,52 @@ struct SoundDetectionRows: View {
     }
 }
 
+private struct SettingsPair<Left: View, Right: View>: View {
+    @ViewBuilder let left: () -> Left
+    @ViewBuilder let right: () -> Right
+
+    var body: some View {
+        HStack(spacing: 10) {
+            left().frame(minWidth: 0, maxWidth: .infinity)
+            Divider()
+            right().frame(minWidth: 0, maxWidth: .infinity)
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// Shared controls in the camera sidebar keep their normal spacing and icons.
+private struct SettingsLayout: EnvironmentKey {
+    static let defaultValue = SettingsLayout(size: CGSize(width: CGFloat.infinity, height: CGFloat.infinity))
+    let size: CGSize
+    var compact: Bool { size.height < 670 || size.width < 1090 }
+    var short: Bool { size.height < 550 }
+    var narrow: Bool { size.width < 1030 }
+    var gap: CGFloat { short ? 8 : compact ? 12 : 20 }
+}
+
+private extension EnvironmentValues {
+    var settingsLayout: SettingsLayout {
+        get { self[SettingsLayout.self] }
+        set { self[SettingsLayout.self] = newValue }
+    }
+}
+
 private struct SettingsGroup<Content: View>: View {
+    @Environment(\.settingsLayout) private var layout
     @Environment(\.dogPalette) private var palette
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(spacing: 8, content: content)
-            .padding(.horizontal, 12).padding(.vertical, 10)
+        VStack(spacing: layout.short ? 5 : 8, content: content)
+            .padding(.horizontal, layout.narrow ? 8 : 12).padding(.vertical, layout.short ? 6 : 10)
             .background(palette.subtle, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
 private struct SettingsToggle: View {
+    @Environment(\.settingsLayout) private var layout
     @Environment(\.dogPalette) private var palette
     let title: String
     let symbol: String
@@ -468,7 +569,10 @@ private struct SettingsToggle: View {
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: 8) {
-                Image(systemName: symbol).frame(width: 20).foregroundStyle(isOn ? palette.accent : .secondary)
+                if !layout.narrow {
+                    Image(systemName: symbol).frame(width: 20).foregroundStyle(isOn ? palette.accent : .secondary)
+                        .accessibilityHidden(true)
+                }
                 Text(title).fontWeight(.medium)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

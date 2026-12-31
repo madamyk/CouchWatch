@@ -175,6 +175,7 @@ struct DashboardNavigation {
 }
 
 struct Dashboard: View {
+    @EnvironmentObject private var updates: SoftwareUpdates
     @Environment(\.dogPalette) private var palette
     @ObservedObject var monitor: Monitor
     @Binding var navigation: DashboardNavigation
@@ -370,6 +371,24 @@ struct Dashboard: View {
             "Camera and microphone off · Start here or on your iPhone."
     }
 
+    private func tabLabel(_ page: DashboardPage) -> some View {
+        let ready = page == .settings ? updates.readyVersion : nil
+        let status = ready.map { "Update to v\($0) ready to install" } ?? ""
+        return Label(page.rawValue, systemImage: page.icon)
+            .overlay(alignment: .trailing) {
+                if ready != nil {
+                    Circle().fill(palette.fill)
+                        .overlay(Circle().stroke(palette.onFill.opacity(0.85), lineWidth: 1.5))
+                        .frame(width: 7, height: 7)
+                        .offset(x: 12, y: -3)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.trailing, ready == nil ? 0 : 12)
+            .accessibilityValue(status)
+            .help(page.rawValue + " (" + page.shortcut + ")" + (status.isEmpty ? "" : " · " + status))
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             HStack(spacing: 10) {
@@ -401,8 +420,7 @@ struct Dashboard: View {
             DashboardSwitch(options: DashboardPage.allCases, selection: $navigation.page,
                             foreground: palette.onFill, highlight: palette.fill,
                             inactive: palette.onChrome, background: palette.onChrome.opacity(0.08)) { page in
-                Label(page.rawValue, systemImage: page.icon)
-                    .help(page.rawValue + " (" + page.shortcut + ")")
+                tabLabel(page)
             }
             .frame(width: 330)
 

@@ -149,6 +149,7 @@ private struct TitleBarColor: NSViewRepresentable {
 }
 
 struct AppearanceSettings: View {
+    var compact = false
     @AppStorage("appearance") private var appearance: CameraAppearance = .dark
     @AppStorage("accentRGB") private var rgb = Accent.original
     @AppStorage("titleBarRGB") private var titleBarRGB: Int?
@@ -186,7 +187,7 @@ struct AppearanceSettings: View {
                 }
             }
         }
-        .frame(height: 76)
+        .frame(height: compact ? 60 : 76)
         .clipShape(RoundedRectangle(cornerRadius: 9))
         .overlay {
             RoundedRectangle(cornerRadius: 9)
@@ -196,7 +197,7 @@ struct AppearanceSettings: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: compact ? 7 : 11) {
             Text("Appearance").font(.headline)
             HStack(spacing: 12) {
                 ForEach(CameraAppearance.allCases, id: \.self) { mode in

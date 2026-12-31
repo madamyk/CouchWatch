@@ -23,7 +23,7 @@ For a GitHub release, extract the universal ZIP and move **CouchWatch.app** to A
 
 ### Software updates
 
-Install the first Sparkle-enabled release manually. Packaged releases check GitHub for updates about once a day, even when CouchWatch runs in the background. If a check is overdue, Sparkle checks on the next launch. By default Sparkle downloads signed updates in the background and installs them on quit. Change these options or read release notes in **Settings → General → Software updates**. You can also choose **Check for Updates…** from the app or paw menu. Local builds from `scripts/build-app` omit the update feed to protect development copies.
+Install the first Sparkle-enabled release manually. Packaged releases check GitHub for updates about once a day, even when CouchWatch runs in the background. If a check is overdue, Sparkle checks on the next launch. By default Sparkle downloads signed updates in the background and installs them on quit. When an update is ready to install, a dot appears beside **Settings**. Open **Settings → Software updates** to review it, change update preferences or read the release notes. You can also choose **Check for Updates…** from the app or paw menu. Local builds from `scripts/build-app` omit the update feed to protect development copies.
 
 Downloads can continue while monitoring. CouchWatch blocks update restarts during camera setup, active and paused sessions, and while a final save is pending. If a watch starts while the update window is open, finish the watch and select the update again. A normal quit still ends monitoring. After updating the Mac, refresh the iPhone dashboard to load the new version.
 
@@ -48,7 +48,7 @@ Standby has no deadline. You can close Safari while you wait. On the Mac or iPho
 
 To stop waiting for the phone, choose **End standby** from the Mac paw menu. Use **Enable standby** to restore it or start a new session on the Mac.
 
-By default, CouchWatch lets macOS dim, lock and turn off the display while monitoring continues. **Keep display awake** in camera setup or **Settings → General → Mac display** prevents idle display sleep during sessions started on this Mac. Pausing or ending a session releases the display. Starting or resuming from the phone never requests a lit display.
+By default, CouchWatch lets macOS dim, lock and turn off the display while monitoring continues. **Keep display awake** in camera setup or **Settings → General → Mac preferences** prevents idle display sleep during sessions started on this Mac. Pausing or ending a session releases the display. Starting or resuming from the phone never requests a lit display.
 
 While monitoring, the Mac preview shows how often it scans. A dashed green box means a recognized dog is in a marked area. Yellow means the dog is outside. A dashed blue box labeled **Tracking shape** shows where the camera still sees the shape of a previously recognized dog. The box updates at the selected check interval.
 

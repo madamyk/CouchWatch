@@ -36,8 +36,19 @@ import Sparkle
         XCTAssertEqual(monitor.phase, .preparing)
     }
 
+    func testUpdateDotRequiresDownloadedUpdate() async {
+        let updates = SoftwareUpdates()
+        XCTAssertNil(updates.readyVersion)
+        XCTAssertEqual(updates.actionTitle, "Check for Updates…")
+        let version = "1.2.3"
+        XCTAssertFalse(SoftwareUpdates.PendingUpdate(version: version, stage: .notDownloaded).readyToInstall)
+        XCTAssertTrue(SoftwareUpdates.PendingUpdate(version: version, stage: .downloaded).readyToInstall)
+        XCTAssertTrue(SoftwareUpdates.PendingUpdate(version: version, stage: .installing).readyToInstall)
+    }
+
     func testSparkleRecognizesOptionalDelegateCallbacks() async {
         let updates = SoftwareUpdates()
+        XCTAssertTrue(updates.responds(to: #selector(SPUUpdaterDelegate.updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:))))
         XCTAssertTrue(updates.responds(to: #selector(SPUUpdaterDelegate.updaterShouldRelaunchApplication(_:))))
         XCTAssertTrue(updates.responds(to: #selector(SPUUpdaterDelegate.updater(_:didFinishUpdateCycleFor:error:))))
         XCTAssertTrue(updates.responds(to: #selector(SPUStandardUserDriverDelegate.standardUserDriverShouldHandleShowingScheduledUpdate(_:andInImmediateFocus:))))

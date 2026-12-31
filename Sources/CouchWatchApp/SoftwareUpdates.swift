@@ -4,14 +4,26 @@ import Sparkle
 @MainActor final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     private weak var monitor: Monitor?
     private var controller: SPUStandardUpdaterController?
+
+    struct PendingUpdate {
+        let version: String
+        let stage: SPUUserUpdateStage
+
+        var readyToInstall: Bool { stage == .downloaded || stage == .installing }
+    }
+
     @Published private(set) var canCheck = false
-    @Published private(set) var availableVersion: String?
     @Published private(set) var automaticChecks = false
     @Published private(set) var automaticDownloads = false
+    @Published private(set) var pendingUpdate: PendingUpdate?
 
+    var readyVersion: String? {
+        guard let pendingUpdate, pendingUpdate.readyToInstall else { return nil }
+        return pendingUpdate.version
+    }
     var enabled: Bool { controller != nil }
     var actionTitle: String {
-        availableVersion.map { "Review Update to v\($0)…" } ?? "Check for Updates…"
+        pendingUpdate.map { "Review Update to v\($0.version)…" } ?? "Check for Updates…"
     }
 
     func start(monitor: Monitor) {
@@ -48,22 +60,24 @@ import Sparkle
     nonisolated func standardUserDriverWillHandleShowingUpdate(
         _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
     ) {
-        MainActor.assumeIsolated { availableVersion = update.displayVersionString }
+        MainActor.assumeIsolated {
+            pendingUpdate = PendingUpdate(version: update.displayVersionString, stage: state.stage)
+        }
     }
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        availableVersion = item.displayVersionString
+        pendingUpdate = PendingUpdate(version: item.displayVersionString, stage: .installing)
         return false // Leave installation on normal quit to Sparkle.
     }
 
     func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem,
                  state: SPUUserUpdateState) {
-        if choice == .skip { availableVersion = nil }
+        if choice == .skip { pendingUpdate = nil }
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
-        availableVersion = nil
+        pendingUpdate = nil
     }
 
     // An iPhone can start a watch after an update dialog has already opened.
