@@ -120,7 +120,16 @@ public final class History {
             )
             """)
         try transaction {
-            try execute("UPDATE sessions SET end=seen WHERE end IS NULL")
+            // Media and talk markers commit independently of the heartbeat.
+            // Include the latest durable event, also for older databases.
+            try execute("""
+                UPDATE sessions SET end=MAX(seen,
+                    COALESCE((SELECT MAX(time) FROM dog_sounds WHERE session=sessions.id), seen),
+                    COALESCE((SELECT MAX(time) FROM talk_times WHERE session=sessions.id), seen),
+                    COALESCE((SELECT MAX(captured) FROM bark_photos WHERE session=sessions.id), seen),
+                    COALESCE((SELECT MAX(seen) FROM visits WHERE session=sessions.id), seen))
+                WHERE end IS NULL
+                """)
             try execute("UPDATE visits SET end=seen, reason='interrupted' WHERE end IS NULL")
         }
         try purge(now: now)
@@ -187,7 +196,7 @@ public final class History {
             for visit in changes { try save(visit) }
             let spans = try outside.map { try JSONEncoder().encode($0) }
             let breaks = try pauses.map { try JSONEncoder().encode($0) }
-            try execute("UPDATE sessions SET seen=?, end=?, outside=COALESCE(?,outside), pauses=COALESCE(?,pauses) WHERE id=? AND end IS NULL") { q in
+            try execute("UPDATE sessions SET seen=MAX(seen,?), end=?, outside=COALESCE(?,outside), pauses=COALESCE(?,pauses) WHERE id=? AND end IS NULL") { q in
                 sqlite3_bind_double(q, 1, date.timeIntervalSince1970)
                 if ending { sqlite3_bind_double(q, 2, date.timeIntervalSince1970) }
                 if let spans { blob(spans, q, 3) }
@@ -195,6 +204,12 @@ public final class History {
                 sqlite3_bind_text(q, 5, session.uuidString, -1, transient)
             }
             try requireSessionWrite()
+            if ending {
+                // Never commit a finished session with an unexpirable open visit.
+                try execute("UPDATE visits SET end=seen, reason='interrupted' WHERE session=? AND end IS NULL") {
+                    sqlite3_bind_text($0, 1, session.uuidString, -1, transient)
+                }
+            }
         }
     }
 
@@ -439,6 +454,27 @@ public final class History {
             DELETE FROM archived_sessions WHERE id NOT IN (SELECT id FROM sessions)
                 AND id NOT IN (SELECT session FROM visits)
             """)
+    }
+
+    // A Mac preview may have cached this photo before the archive committed.
+    // Check the persisted visibility of both legacy and modern visits on every phone read.
+    public func dashboardPhoto(_ id: UUID, now: Date = Date()) throws -> Data? {
+        try statement("""
+            SELECT v.photo FROM visits v
+            LEFT JOIN archived_sessions a ON a.id=v.session
+            LEFT JOIN sessions w ON w.id=v.session
+            WHERE v.id=?1 AND COALESCE(a.hidden,0)=0
+              AND (v.end IS NULL OR COALESCE(a.expires,v.end+86400)>?2)
+              AND (w.end IS NULL OR COALESCE(a.expires,w.end+86400)>?2)
+            """) { q in
+            sqlite3_bind_text(q, 1, id.uuidString, -1, transient)
+            sqlite3_bind_double(q, 2, now.timeIntervalSince1970)
+            switch sqlite3_step(q) {
+            case SQLITE_ROW: return data(q, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
     }
 
     func visitPhoto(_ id: UUID, exit: Bool) -> Data? {

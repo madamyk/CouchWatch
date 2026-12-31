@@ -130,6 +130,10 @@ import CouchWatch
         }
     }
 
+    func dashboardPhoto(_ id: UUID) -> Data? {
+        try? history?.dashboardPhoto(id)
+    }
+
     func barkPhoto(_ id: UUID, includeArchived: Bool = false) -> Data? {
         try? history?.barkPhoto(id, includeArchived: includeArchived)
     }
@@ -256,7 +260,7 @@ import CouchWatch
                 session?.recordLocation(.unknown, at: now, interval: detectionInterval)
                 if let session {
                     let changes = tracker?.finish(.trackingOff, at: now) ?? []
-                    try history?.record(changes, session: session.id, at: now, outside: session.outside)
+                    try recordVisits(changes, session: session.id, at: now, outside: session.outside)
                     try refresh()
                 }
             } catch { self.error = error.localizedDescription }
@@ -452,7 +456,8 @@ import CouchWatch
     // Pairing a replacement browser must not transfer an existing approval,
     // even if the new pairing has already been saved to Keychain on relaunch.
     private var standbyPairing: UUID? {
-        guard let id = remote.access?.pairing?.id else { return nil }
+        guard !defaults.bool(forKey: "standbyApprovalRequired"),
+              let id = remote.access?.pairing?.id else { return nil }
         if let saved = defaults.string(forKey: "standbyPairingID"), saved != id.uuidString { return nil }
         return id
     }
@@ -461,7 +466,14 @@ import CouchWatch
         defaults.removeObject(forKey: "standbyDisabled")
         if let id = remote.access?.pairing?.id {
             defaults.set(id.uuidString, forKey: "standbyPairingID")
+            defaults.removeObject(forKey: "standbyApprovalRequired")
         }
+    }
+
+    // The first browser may have paired mid-watch, before any standby ID
+    // could be saved. Remember replacement even across an app restart.
+    func requireStandbyApproval() {
+        defaults.set(true, forKey: "standbyApprovalRequired")
     }
 
     // A rebuilt app can have a saved layout but no current macOS permissions.
@@ -628,8 +640,10 @@ import CouchWatch
     func cancelStart() {
         guard startingApprovedWatch, let grant = standby else { return }
         if paused {
-            // Canceling a resume leaves the original watch paused.
+            // Preserve the paused watch, but invalidate delayed resume requests.
             releaseCamera()
+            standby = Standby(pairing: grant.pairing, limit: grant.limit,
+                              cameraKey: grant.cameraKey, areas: grant.areas)
             timer = grant.limit
             countdown = timer?.remaining() ?? 0
         } else {
@@ -715,12 +729,13 @@ import CouchWatch
         image = frame.image
         if let limit = standby?.limit {
             // Validate the frame before saving history, but count warm-up against the chosen duration.
-            startWatch(limit)
+            startWatch(limit, at: frame.time)
             if phase != .armed {
                 stop()
                 error = error ?? "Couldn’t start the watch. Prepare the camera again."
+                return
             }
-            return
+            // This validated frame is also the first scheduled visit check.
         }
         if phase == .armed, trackingEnabled,
            frame.detectionID == nil || frame.detectionID == detectionID {
@@ -762,8 +777,8 @@ import CouchWatch
         latest = sample
         diagnostic(.tracking, location + progress + result.summary)
         if !changes.isEmpty {
-            try history?.record(changes, session: session.id, at: frame.time,
-                                outside: previous != tracker?.current?.id ? session.outside : nil)
+            try recordVisits(changes, session: session.id, at: frame.time,
+                             outside: previous != tracker?.current?.id ? session.outside : nil)
             if previous != tracker?.current?.id {
                 if let entered = tracker?.current {
                     remote.push.notify(.entry(entered.area), session: session.id, preferences: alerts, dogName: dogName)
@@ -789,12 +804,11 @@ import CouchWatch
         startWatch(limit)
     }
 
-    private func startWatch(_ watchTimer: WatchTimer) {
+    private func startWatch(_ watchTimer: WatchTimer, at now: Date = Date()) {
         guard phase == .preparing, ready, let history,
               timer?.remaining() ?? 0 > 0, lastUpdate.duration(to:.now) < .seconds(3) else { return }
         if !WatchArea.valid(areas) { areas = [.couch] }
         trimAreaNames()
-        let now = Date()
         let resuming = paused
         var watch = session ?? WatchSession(start: now, areas: areas)
         guard watchTimer.remaining() > 0 else { return }
@@ -806,8 +820,15 @@ import CouchWatch
                 try history.begin(watch)
             }
         } catch { self.error = error.localizedDescription; return }
-        if standby == nil { savePreparedAreas() }
-        if !resuming, remoteStartPairing == nil { approveStandby() }
+        if standby == nil {
+            savePreparedAreas()
+            approveStandby()
+            // A preview check must not delay the first check of a short watch.
+            if trackingEnabled { camera.restartChecks() }
+        } else if !resuming, remoteStartPairing == nil {
+            // Starting locally from the saved view is not approval for a new browser.
+            defaults.removeObject(forKey: "standbyDisabled")
+        }
         // A phone can resume a Mac session without changing its original owner.
         // resumeOnMac clears the grant pairing for locally owned sessions.
         localDisplayControl = remoteStartPairing == nil && standby?.pairing == nil
@@ -862,7 +883,7 @@ import CouchWatch
         guard let watch = session, watch.paused else { stop(); return false }
         do {
             let changes = tracker?.finish(.paused, at: now) ?? []
-            try history?.record(changes, session: watch.id, at: now, outside: watch.outside, pauses: watch.pauses)
+            try recordVisits(changes, session: watch.id, at: now, outside: watch.outside, pauses: watch.pauses)
             tracker = nil
             try refresh()
             diagnostic(.camera, "Watch paused · Camera and microphone off")
@@ -922,7 +943,19 @@ import CouchWatch
         return !hasPendingSave
     }
 
-    private func finish(stalled: Bool, next: Standby?) {
+    private func recordVisits(_ changes: [Visit], session: UUID, at time: Date,
+                              outside: [DateInterval]?, pauses: [WatchSession.Pause]? = nil) throws {
+        do {
+            try history?.record(changes, session: session, at: time, outside: outside, pauses: pauses)
+        } catch {
+            // The tracker already dropped closed visits. Carry them into the final
+            // transaction. On a move, finish() also closes the newly opened visit.
+            finish(stalled: false, next: nil, unsavedClosures: changes.filter { $0.end != nil })
+            throw error
+        }
+    }
+
+    private func finish(stalled: Bool, next: Standby?, unsavedClosures: [Visit] = []) {
         guard phase != .idle || standby != nil else { return }
         standby = nil
         remoteStartPairing = nil
@@ -946,7 +979,7 @@ import CouchWatch
             let now = Date()
             session.resume(at: now)
             let end = stalled ? tracker?.current?.lastSeen ?? now : now
-            let changes = tracker?.finish(stalled ? .interrupted : .stopped, at: end) ?? []
+            let changes = unsavedClosures + (tracker?.finish(stalled ? .interrupted : .stopped, at: end) ?? [])
             pendingFinish = (session, changes, now)
             retrySessionSave()
         }
@@ -992,8 +1025,18 @@ import CouchWatch
     }
 
     private func refresh() throws {
-        let retained = try history?.visits(now: Date()) ?? []
-        var catalog = try history?.catalog(visits: retained) ?? []
+        let retained: [Visit]
+        var catalog: [WatchSession]
+        do {
+            retained = try history?.visits(now: Date()) ?? []
+            catalog = try history?.catalog(visits: retained) ?? []
+        } catch {
+            // A committed archive or deletion may have invalidated both lists.
+            visits = []
+            allSessions = []
+            nextCleanup = .now + .seconds(5)
+            throw error
+        }
         if phase == .armed, let session, let index = catalog.firstIndex(where: { $0.id == session.id }) {
             catalog[index] = session
         }
@@ -1044,7 +1087,7 @@ import CouchWatch
         }
         if ContinuousClock.now >= nextCleanup || visits.contains(where: { !$0.visible(at: now) }) {
             do { try refresh() }
-            catch { visits = []; self.error = error.localizedDescription }
+            catch { self.error = error.localizedDescription }
         }
     }
 }

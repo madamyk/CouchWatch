@@ -90,7 +90,7 @@ On the Mac, open **Settings → Monitoring** to adjust detection during a sessio
 
 On the Mac or iPhone, **End session** immediately saves the active or paused session to Activity, turns off the camera and microphone and returns to standby. The same happens when the session timer expires. The next session uses the same areas. Choose a new duration or end time each time you start. Ending early clears the **Until…** deadline.
 
-If the final save fails, the camera and microphone still turn off. CouchWatch keeps the pending changes in memory. Resolve the storage problem and choose **Retry save** on the Mac before quitting. A retry preserves the original stop time and leaves remote start off.
+If the final save fails, the camera and microphone still turn off. CouchWatch keeps the pending changes in memory. Resolve the storage problem and choose **Retry save** on the Mac. A retry preserves the original stop time and leaves remote start off. If you quit with unsaved changes, CouchWatch lets you retry, cancel quitting or quit without saving.
 
 ### iPhone notifications
 

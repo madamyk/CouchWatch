@@ -12,6 +12,48 @@ final class SessionManagementTests: XCTestCase {
               reason: .exit, photo: Data([1]), exitPhoto: Data([2]))
     }
 
+    func testRecoveryUsesLatestDurableEventEvenBetweenHeartbeats() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bark = WatchSession(start: start, areas: [.couch])
+        let talk = WatchSession(start: start, areas: [.couch])
+        let photo = WatchSession(start: start, areas: [.couch])
+        let heartbeat = WatchSession(start: start, areas: [.couch])
+        do {
+            let db = try History(path: file.path, now: start)
+            for watch in [bark, talk, photo, heartbeat] { try db.begin(watch) }
+            try db.recordSound(.init(kind: .bark, time: t(5)), session: bark.id)
+            try db.recordSound(.init(kind: .talk, time: t(15)), session: talk.id)
+            try db.recordSound(.init(kind: .bark, time: t(5)), session: photo.id)
+            XCTAssertNotNil(try db.saveBarkPhoto(session: photo.id, episode: t(5), captured: t(6), jpeg: Data([1])))
+            try db.record([], session: heartbeat.id, at: t(20))
+            try db.record([], session: heartbeat.id, at: t(10))
+        }
+        let recovered = try History(path: file.path, now: t(30))
+        let watches = try recovered.sessions()
+        for (watch, end) in [(bark, 5.0), (talk, 15), (photo, 6), (heartbeat, 20)] {
+            XCTAssertEqual(watches.first { $0.id == watch.id }?.end, t(end))
+        }
+        try recovered.purge(now: t(86400 + 4))
+        XCTAssertEqual(try recovered.sessions().first { $0.id == bark.id }?.sounds.count, 1)
+        try recovered.purge(now: t(86400 + 5))
+        XCTAssertFalse(try recovered.sessions().contains { $0.id == bark.id })
+    }
+
+    func testEndingSessionClosesAnyUnreportedOpenVisit() throws {
+        let db = try History(path: ":memory:", now: start)
+        let watch = WatchSession(start: start, areas: [.couch])
+        let open = Visit(id: UUID(), session: watch.id, start: t(1), lastSeen: t(10), photo: Data([1]))
+        try db.begin(watch)
+        try db.record([open], session: watch.id, at: t(10))
+        try db.record([], session: watch.id, at: t(15), ending: true)
+        let closed = try XCTUnwrap(db.visits(now: t(20)).first)
+        XCTAssertEqual(closed.end, t(10))
+        XCTAssertEqual(closed.reason, .interrupted)
+        try db.updateSession(watch.id, action: .delete, now: t(20))
+        XCTAssertNil(try db.dashboardPhoto(open.id, now: t(20)))
+    }
+
     func testSecondOpenCannotInterruptLiveSession() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

@@ -20,6 +20,7 @@ final class SimulatedCamera: CameraSource {
         self.receive = receive
     }
     func setTracking(_ schedule: DetectionSchedule) { self.schedule = schedule }
+    func restartChecks() { schedule = DetectionSchedule(id: id, interval: schedule.interval) }
     func stream(to view: LiveCapture?) {}
     func follow(_ frame: Frame?) {}
     func stop() { receive = nil }
@@ -46,6 +47,42 @@ final class SimulatedCamera: CameraSource {
 }
 
 final class TrackingTests: XCTestCase {
+    @MainActor func testOneMinuteWatchCanConfirmVisitAtEveryCheckInterval() async throws {
+        for interval in DetectionInterval.allCases {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let camera = SimulatedCamera()
+            let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+            defer { monitor.stop() }
+            monitor.minutes = 1
+            monitor.detectionInterval = interval
+            try await camera.preparePreview(monitor)
+            let image = try XCTUnwrap(monitor.image)
+            monitor.areas[0].seat = Seat(rect: CGRect(x: 0.3, y: 0.3, width: 0.5, height: 0.5))
+            let clock = ContinuousClock.now
+            XCTAssertNotNil(camera.schedule.take(at: clock))
+            await monitor.arm()
+            XCTAssertNotNil(camera.schedule.take(at: clock), "Preview must not delay the first check")
+            XCTAssertTrue(monitor.endAndReturnToStandby())
+            await monitor.startOnMac(.minutes(1))
+            for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+            let ready = clock + .seconds(3)
+            let first = try XCTUnwrap(camera.schedule.take(at: ready))
+            let time = Date()
+            await camera.send(image, at: time, detection: first)
+            XCTAssertEqual(monitor.sighting?.checks, 1)
+            let next = ready + .seconds(interval.rawValue)
+            XCTAssertLessThan(next, clock + .seconds(60))
+            XCTAssertNil(camera.schedule.take(at: next - .milliseconds(1)))
+            let second = try XCTUnwrap(camera.schedule.take(at: next))
+            await camera.send(image, at: time.addingTimeInterval(Double(interval.rawValue)), detection: second)
+            let visit = try XCTUnwrap(monitor.visits.first)
+            XCTAssertEqual(visit.start.timeIntervalSince(time), 0, accuracy: 0.000001)
+            XCTAssertEqual(monitor.sessions.first { $0.id == visit.session }?.start, time)
+        }
+    }
+
     @MainActor func testDebugLogKeepsOnlyLatestEventsAndClears() {
         let log = DebugLog()
         for index in 0...300 { log.append(.tracking, String(index)) }

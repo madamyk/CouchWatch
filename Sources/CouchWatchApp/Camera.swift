@@ -39,6 +39,7 @@ protocol CameraSource {
     func requestAccess() async -> Bool
     func start(tracking schedule: DetectionSchedule, _ receive: @escaping (Result<Frame, Error>) -> Void)
     func setTracking(_ schedule: DetectionSchedule)
+    func restartChecks()
     func follow(_ frame: Frame?)
     func stream(to view: LiveCapture?)
     func stop()
@@ -83,6 +84,12 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
                 self.detector = schedule.id == nil ? nil : DogDetector()
                 self.motion = nil
             }
+        }
+    }
+
+    func restartChecks() {
+        queue.async {
+            self.detection = DetectionSchedule(id: self.detection.id, interval: self.detection.interval)
         }
     }
 

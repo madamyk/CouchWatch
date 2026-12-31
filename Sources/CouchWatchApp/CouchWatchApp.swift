@@ -30,13 +30,11 @@ import CouchWatch
                     if monitor.standbyCameraDenied { Task { await monitor.restoreStandbyOnMac() } }
                 }
                 .onAppear {
+                    delegate.monitor = monitor
                     delegate.showDashboard = { openWindow(id: "watch") }
                     updates.start(monitor: monitor)
                 }
                 .onDisappear { monitor.cancelPreparation() }
-                .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in
-                    monitor.stop()
-                }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)) { _ in
                     monitor.tick()
                 }
@@ -95,7 +93,7 @@ import CouchWatch
                 Button("Enable standby") { Task { await monitor.restoreStandbyOnMac(requested: true) } }
             }
             Divider()
-            Button("Quit CouchWatch") { monitor.stop(); NSApp.terminate(nil) }
+            Button("Quit CouchWatch") { NSApp.terminate(nil) }
         } label: {
             Label("CouchWatch",systemImage:monitor.standby != nil ? "iphone.radiowaves.left.and.right" : monitor.phase == .idle ? "pawprint" : "pawprint.fill")
         }

@@ -3,6 +3,39 @@ import CouchWatch
 
 @MainActor final class CouchWatchDelegate: NSObject, NSApplicationDelegate {
     var showDashboard: (() -> Void)?
+    weak var monitor: Monitor?
+
+    enum QuitChoice { case retry, cancel, discard }
+
+    func prepareToQuit(decide: (String) -> QuitChoice) -> NSApplication.TerminateReply {
+        guard let monitor else { return .terminateNow }
+        monitor.stop()
+        while monitor.hasPendingSave {
+            switch decide(monitor.saveIssue ?? "The session could not be saved.") {
+            case .retry: monitor.retrySessionSave()
+            case .cancel: return .terminateCancel
+            case .discard: return .terminateNow
+            }
+        }
+        return .terminateNow
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        prepareToQuit { issue in
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Save your session before quitting?"
+            alert.informativeText = issue + "\n\nQuitting without saving will lose the pending changes."
+            alert.addButton(withTitle: "Retry Save")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: return .retry
+            case .alertThirdButtonReturn: return .discard
+            default: return .cancel
+            }
+        }
+    }
 
     private static var pendingIcon: Task<Void, Never>?
 

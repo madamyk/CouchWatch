@@ -78,6 +78,10 @@ async function fetch(path, options) {
     }
     return new Response(null,{status:204});
   }
+  if (rejectSave && ['/pause','/tracking'].includes(path)) {
+    Object.assign(state,{watch:'',standby:null,paused:false});
+    return new Response(null,{status:507});
+  }
   if (path === '/pause') {
     Object.assign(state,{watch:'',remoteWatch:false,standby:'resume',standbyUntil:state.until,paused:true,soundListening:false,live:''});
     return new Response(null,{status:204});
@@ -950,11 +954,16 @@ for (const paused of [false,true]) {
   assert.equal(calls.at(-2),paused ? '/standby/new' : '/return-to-standby');
 }
 rejectSave = true;
-Object.assign(state,{watch:'failed-save',paused:false,standby:null});
-await events.pageshow();
-await $('disarm').onclick();
-assert.match($('notice').textContent,/Retry save/);
-assert.equal($('controls').hidden,true);
+for (const action of ['disarm', 'pause', 'tracking']) {
+  Object.assign(state,{watch:'failed-save',paused:false,standby:null,tracking:true,canTrack:true});
+  await events.pageshow();
+  if (action === 'tracking') {
+    $('tracking').checked = false;
+    await $('tracking').onchange();
+  } else await $(action).onclick();
+  assert.match($('notice').textContent,/Retry save/);
+  assert.equal($('controls').hidden,true);
+}
 rejectSave = false;
 Object.assign(state,{watch:'replacement'});
 await events.pageshow();

@@ -20,6 +20,7 @@ import CouchWatch
     var lastDetection: Date? { get }
     var image: CGImage? { get }
     var visits: [Visit] { get }
+    func dashboardPhoto(_ id: UUID) -> Data?
     var sessions: [WatchSession] { get }
     var header: String { get }
     var dogName: String { get }
@@ -436,6 +437,7 @@ extension Monitor: RemoteWatch {}
     }
 
     private func forgetPairing() {
+        if access?.pairing != nil || hasSavedPairing { startController?.requireStandbyApproval() }
         setResumeOnLaunch(false)
         savingPairing = false
         pairingNotice = nil
@@ -455,8 +457,8 @@ extension Monitor: RemoteWatch {}
 
     func disable() {
         diagnostic(.connection, "Access disabled · Pairing revoked")
-        stopAccess()
         forgetPairing()
+        stopAccess()
     }
 
     func stopAccess() {
@@ -528,6 +530,7 @@ extension Monitor: RemoteWatch {}
             let response = access?.pair(request) ?? Response(403)
             if response.status == 204, let pairing = access?.pairing {
                 push.reset()
+                if replacing { startController?.requireStandbyApproval() }
                 startController?.revokeRemoteStart()
                 if !replacing { startController?.restoreStandby() }
                 savePairing(pairing)

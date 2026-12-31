@@ -56,7 +56,8 @@ import CouchWatch
             guard let controller = startController else { return Response(409) }
             return finishToStandby(controller)
         case .pause:
-            return Response(startController?.pauseFromPhone() == true ? 204 : 409)
+            if startController?.pauseFromPhone() == true { return Response(204) }
+            return Response(startController?.hasPendingSave == true ? 507 : 409)
         case .sound:
             let setting: Monitor.SoundSetting
             switch request.headers["x-detector"] {
@@ -76,7 +77,8 @@ import CouchWatch
                 guard monitor.canTrack else { return Response(409) }
                 monitor.setSessionTracking(interval)
             }
-            return Response(204)
+            if startController?.hasPendingSave == true { return Response(507) }
+            return Response(monitor.phase == .armed ? 204 : 409)
         case .extend:
             guard monitor.canExtend else { return Response(409) }
             monitor.extend()

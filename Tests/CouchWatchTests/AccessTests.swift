@@ -228,6 +228,83 @@ final class AccessTests: XCTestCase {
         XCTAssertFalse(monitor.startFromPhone())
     }
 
+    @MainActor func testReplacementDuringFirstLocalWatchRequiresExplicitApprovalAcrossLaunch() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let remote = Remote(access: Access(host: host, login: login), defaults: defaults)
+        let history = try History(path: ":memory:")
+        let monitor = Monitor(defaults: defaults, history: history, camera: camera, remote: remote)
+        defer { monitor.stop() }
+        try await camera.preparePreview(monitor)
+        let image = try XCTUnwrap(monitor.image)
+        await monitor.arm()
+        func pair() throws -> String {
+            remote.issueCode()
+            let code = try XCTUnwrap(remote.access?.code)
+            let reply = remote.respond(request("POST", "/pair", ["X-Pair-Code": code]))
+            return try XCTUnwrap(reply.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        }
+        let original = try pair()
+        let replacement = try pair()
+        XCTAssertEqual(remote.respond(request("GET", "/status", ["Cookie": original])).status, 401)
+        XCTAssertEqual(monitor.phase, .armed)
+        XCTAssertTrue(monitor.pause())
+        XCTAssertNil(monitor.standby?.pairing)
+        XCTAssertTrue(monitor.endAndReturnToStandby())
+        let reply = remote.respond(request("GET", "/status", ["Cookie": replacement]))
+        let status = try XCTUnwrap(JSONSerialization.jsonObject(with: reply.data) as? [String:Any])
+        XCTAssertNil(status["standby"])
+        XCTAssertFalse(monitor.startFromPhone(.minutes(1)))
+        monitor.stop()
+
+        let restored = Monitor(defaults: defaults, history: history, camera: camera,
+                               remote: Remote(access: remote.access, defaults: defaults))
+        defer { restored.stop() }
+        XCTAssertFalse(restored.startFromPhone(.minutes(1)))
+        await restored.startOnMac(.minutes(1))
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await camera.send(image, detection: camera.id)
+        XCTAssertTrue(restored.endAndReturnToStandby())
+        XCTAssertFalse(restored.startFromPhone(.minutes(1)))
+        await restored.restoreStandbyOnMac(requested: true)
+        XCTAssertTrue(restored.startFromPhone(.minutes(1)))
+    }
+
+    @MainActor func testCanceledResumeRejectsDelayedDuplicateAndKeepsDeadline() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let remote = Remote(access: Access(host: host, login: login), defaults: defaults)
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera, remote: remote)
+        defer { monitor.stop() }
+        remote.issueCode()
+        let reply = remote.respond(request("POST", "/pair", ["X-Pair-Code": try XCTUnwrap(remote.access?.code)]))
+        let cookie = try XCTUnwrap(reply.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        try await camera.preparePreview(monitor)
+        await monitor.arm()
+        XCTAssertTrue(monitor.pause())
+        let grant = try XCTUnwrap(monitor.standby)
+        let csrf = try XCTUnwrap(remote.access?.csrf)
+        func resume(_ token: String) -> Int {
+            remote.respond(request("POST", "/standby/start", [
+                "Cookie": cookie, "X-CSRF": csrf, "X-Standby": token
+            ])).status
+        }
+        XCTAssertEqual(remote.respond(request("GET", "/status", ["Cookie":cookie])).status, 200)
+        XCTAssertEqual(resume(grant.token), 204)
+        monitor.cancelStart()
+        XCTAssertEqual(resume(grant.token), 409)
+        XCTAssertTrue(monitor.paused)
+        XCTAssertNil(camera.receive)
+        let renewed = try XCTUnwrap(monitor.standby)
+        XCTAssertEqual(renewed.limit?.deadline, grant.limit?.deadline)
+        XCTAssertEqual(renewed.areas, grant.areas)
+        XCTAssertEqual(resume(renewed.token), 204)
+    }
+
     @MainActor func testReplacingPhoneCancelsPendingResumeButKeepsMacSession() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -352,12 +429,52 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(requests, 5)
     }
 
-    @MainActor func testFailedFinalWriteStopsCameraAndOffersLocalRetry() async throws {
+    @MainActor func testArchiveHidesCachedPhotoAndStatusWhenCatalogReloadFails() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-        defer { try? FileManager.default.removeItem(at: path) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let now = Date()
+        let watch = WatchSession(start: now, areas: [.couch])
+        let visit = Visit(id: UUID(), session: watch.id, start: now, lastSeen: now, end: now,
+                          reason: .stopped, photo: Data([1]))
+        do {
+            let db = try History(path: file.path)
+            try db.begin(watch)
+            try db.record([visit], session: watch.id, at: now, ending: true)
+        }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+        // The archive commits, then decoding the session layout fails.
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TRIGGER break_layout AFTER INSERT ON archived_sessions
+            BEGIN UPDATE sessions SET areas=X'00' WHERE id=NEW.id; END;
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let history = try History(path: file.path)
+        let remote = Remote(access: Access(host: host, login: login), defaults: defaults)
+        let monitor = Monitor(defaults: defaults, history: history, camera: SimulatedCamera(), remote: remote)
+        defer { monitor.stop() }
+        remote.issueCode()
+        let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code": try XCTUnwrap(remote.access?.code)]))
+        let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+        let photo = request("GET", "/photo/" + visit.id.uuidString, ["Cookie": cookie])
+        XCTAssertEqual(monitor.visits.first?.photo, visit.photo)
+        XCTAssertEqual(remote.respond(photo).status, 200)
+        XCTAssertNil(try history.dashboardPhoto(visit.id, now: now.addingTimeInterval(86401)))
+        XCTAssertThrowsError(try monitor.updateSession(watch.id, action: .archive))
+        XCTAssertNotNil(try history.visits(now: Date()).first?.retentionDeadline)
+        XCTAssertNil(try history.dashboardPhoto(visit.id))
+        XCTAssertEqual(remote.respond(photo).status, 404)
+        let reply = remote.respond(request("GET", "/status", ["Cookie": cookie]))
+        let status = try XCTUnwrap(JSONSerialization.jsonObject(with: reply.data) as? [String:Any])
+        XCTAssertEqual((status["sessions"] as? [Any])?.count, 0)
+        XCTAssertEqual((status["visits"] as? [Any])?.count, 0)
+    }
+
+    // Removing the marker lifts the write failure without reopening the database.
+    private func failingHistory(at path: URL, rejectVisits: Bool = false) throws -> (History, WatchSession) {
         let marker = WatchSession(start: Date(), areas: [.couch])
         do {
             let db = try History(path: path.path)
@@ -367,12 +484,121 @@ final class AccessTests: XCTestCase {
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(path.path, &db), SQLITE_OK)
         XCTAssertEqual(sqlite3_exec(db, """
-            CREATE TRIGGER reject_finish BEFORE UPDATE ON sessions
+            CREATE TRIGGER reject_finish BEFORE UPDATE ON \(rejectVisits ? "visits" : "sessions")
             WHEN NEW.end IS NOT NULL AND EXISTS (SELECT 1 FROM sessions WHERE id='\(marker.id.uuidString)')
             BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;
             """, nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
-        let history = try History(path: path.path)
+        return (try History(path: path.path), marker)
+    }
+
+    @MainActor func testFailedVisitClosuresSurviveRetryAndCanExpireOrBeDeleted() async throws {
+        enum Action: CaseIterable { case pause, disable, exit, move }
+        for action in Action.allCases {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let (history, marker) = try failingHistory(at: file, rejectVisits: true)
+            let camera = SimulatedCamera()
+            let remote = Remote(access: Access(host: host, login: login), defaults: defaults)
+            let monitor = Monitor(defaults: defaults, history: history, camera: camera, remote: remote)
+            remote.issueCode()
+            let pair = remote.respond(request("POST", "/pair", ["X-Pair-Code": try XCTUnwrap(remote.access?.code)]))
+            let cookie = try XCTUnwrap(pair.fields["Set-Cookie"]).components(separatedBy: ";")[0]
+            defer { monitor.stop() }
+            try await camera.preparePreview(monitor)
+            let image = try XCTUnwrap(monitor.image)
+            monitor.areas[0].seat = Seat(rect: CGRect(x: 0.3, y: 0.3, width: 0.5, height: 0.5))
+            if action == .move {
+                monitor.areas.append(WatchArea(name: "Chair", color: 1,
+                    seat: Seat(rect: CGRect(x: 0, y: 0, width: 0.25, height: 0.25))))
+            }
+            await monitor.arm()
+            let start = Date()
+            await camera.send(image, at: start, detection: camera.id)
+            await camera.send(image, at: start.addingTimeInterval(2), detection: camera.id)
+            let open = try XCTUnwrap(monitor.visits.first)
+            XCTAssertNil(open.end)
+            var headers = ["Cookie": cookie, "X-CSRF": try XCTUnwrap(remote.access?.csrf), "X-Watch": monitor.watchID]
+            let reason: EndReason
+            switch action {
+            case .pause:
+                reason = .paused
+                XCTAssertEqual(remote.respond(request("POST", "/pause", headers)).status, 507)
+            case .disable:
+                reason = .trackingOff
+                headers["X-Tracking"] = "off"
+                XCTAssertEqual(remote.respond(request("POST", "/tracking", headers)).status, 507)
+            case .exit, .move:
+                reason = .exit
+                let away = DogDetection(box: CGRect(x: 0.1, y: 0.1, width: 0.1, height: 0.1), summary: "away")
+                for offset in [4.0, 6, 8] {
+                    await camera.send(image, at: start.addingTimeInterval(offset), detection: camera.id, result: away)
+                }
+            }
+            XCTAssertNil(camera.receive, "\(action)")
+            XCTAssertTrue(monitor.hasPendingSave, "\(action)")
+            XCTAssertTrue(monitor.visits.isEmpty)
+            try history.updateSession(marker.id, action: .delete)
+            monitor.retrySessionSave()
+            XCTAssertFalse(monitor.hasPendingSave)
+            let saved = try history.visits(now: Date())
+            XCTAssertEqual(saved.count, action == .move ? 2 : 1)
+            XCTAssertTrue(saved.allSatisfy { $0.end != nil })
+            XCTAssertEqual(saved.first { $0.id == open.id }?.reason, reason, "\(action)")
+            if action == .pause {
+                XCTAssertTrue(try history.visits(now: start.addingTimeInterval(2 * 86400)).isEmpty)
+            } else {
+                try history.updateSession(open.session, action: .delete)
+            }
+            XCTAssertNil(try history.dashboardPhoto(open.id))
+        }
+    }
+
+    @MainActor func testQuitStopsCaptureAndRequiresDecisionUntilSaveSucceeds() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let (history, marker) = try failingHistory(at: file)
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: history, camera: camera)
+        let delegate = CouchWatchDelegate()
+        delegate.monitor = monitor
+        try await camera.preparePreview(monitor)
+        await monitor.arm()
+        var attempts = 0
+        XCTAssertEqual(delegate.prepareToQuit { issue in
+            XCTAssertFalse(issue.isEmpty)
+            XCTAssertNil(camera.receive)
+            attempts += 1
+            return attempts == 1 ? .retry : .cancel
+        }, .terminateCancel)
+        let stopped = Date()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertTrue(monitor.hasPendingSave)
+        XCTAssertEqual(delegate.prepareToQuit { _ in .discard }, .terminateNow)
+        try history.updateSession(marker.id, action: .delete)
+        XCTAssertEqual(delegate.prepareToQuit { _ in
+            attempts += 1
+            return attempts == 3 ? .retry : .cancel
+        }, .terminateNow)
+        XCTAssertEqual(attempts, 3)
+        XCTAssertFalse(monitor.hasPendingSave)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(history.sessions().first?.end), stopped)
+        XCTAssertNil(camera.receive)
+    }
+
+    @MainActor func testFailedFinalWriteStopsCameraAndOffersLocalRetry() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let (history, marker) = try failingHistory(at: path)
         let remote = Remote(access: Access(host: host, login: login))
         let camera = SimulatedCamera()
         let monitor = Monitor(defaults: defaults, history: history, camera: camera, remote: remote)
@@ -930,6 +1156,7 @@ final class AccessTests: XCTestCase {
     let header = "CouchWatch"
     var dogName = "  Francis  "
     var hiddenSession: UUID?
+    func dashboardPhoto(_ id: UUID) -> Data? { visits.first { $0.id == id }?.photo }
     var sessions: [WatchSession] {
         WatchSession.catalog([], visits: visits.filter { $0.visible(at: Date()) && $0.session != hiddenSession })
     }

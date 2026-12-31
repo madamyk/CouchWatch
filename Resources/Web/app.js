@@ -405,6 +405,7 @@ function openDashboard() {
   history.replaceState(null, '', '/');
   return pairBrowser({'X-Pair-Token': match[1]});
 }
+const saveWarning = 'Camera stopped. The session couldn’t be saved. Choose Retry save on your Mac before quitting.';
 async function control(path, headers = {}) {
   try {
     await request(path, headers);
@@ -415,7 +416,7 @@ async function control(path, headers = {}) {
     if (error === 507) {
       player.end(false);
       await refresh();
-      notice('Camera stopped. The session couldn’t be saved. Choose Retry save on your Mac before quitting.');
+      notice(saveWarning);
     } else notice('Could not update this watch. Check the current status.');
   }
 }
@@ -466,8 +467,9 @@ async function updateSetting(path, headers) {
   try {
     await request(path, headers);
     notice();
-  } catch {
-    notice('Couldn’t change detection. Check the current watch and Mac permissions.');
+  } catch (error) {
+    if (error === 507) player.end(false);
+    notice(error === 507 ? saveWarning : 'Couldn’t change detection. Check the current watch and Mac permissions.');
   } finally {
     updatingSettings = false;
     await refresh();

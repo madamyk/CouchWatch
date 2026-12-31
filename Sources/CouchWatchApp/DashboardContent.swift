@@ -175,8 +175,8 @@ import CouchWatch
                   visit.visible(at: Date()), monitor.sessions.contains(where: { $0.id == visit.session }) else {
                 return Response(404)
             }
-            let jpeg = visit.photo
-            return jpeg.isEmpty ? Response(404) : Response(200, jpeg, "image/jpeg")
+            guard let jpeg = monitor.dashboardPhoto(visit.id), !jpeg.isEmpty else { return Response(404) }
+            return Response(200, jpeg, "image/jpeg")
         }
         guard let live = remote.live, live.lease.valid(), monitor.phase == .armed, monitor.fresh else { return Response(410) }
         let prefix = "/media/" + live.lease.id + "/"
