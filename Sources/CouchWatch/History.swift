@@ -440,6 +440,22 @@ public final class History {
         try transaction { try purgeExpired(now: now) }
     }
 
+    public func nextExpiry() throws -> Date? {
+        try statement("""
+            SELECT MIN(expiry) FROM (
+                SELECT COALESCE(a.expires,s.end+86400) AS expiry FROM sessions s
+                LEFT JOIN archived_sessions a ON a.id=s.id WHERE s.end IS NOT NULL
+                UNION ALL
+                SELECT COALESCE(a.expires,v.end+86400) FROM visits v
+                LEFT JOIN archived_sessions a ON a.id=v.session WHERE v.end IS NOT NULL
+            )
+            """) { q in
+            guard sqlite3_step(q) == SQLITE_ROW else { throw failure }
+            guard sqlite3_column_type(q, 0) != SQLITE_NULL else { return nil }
+            return Date(timeIntervalSince1970: sqlite3_column_double(q, 0))
+        }
+    }
+
     private func purgeExpired(now: Date) throws {
         for (table, key) in [("sessions", "id"), ("visits", "session")] {
             try execute("""

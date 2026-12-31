@@ -45,8 +45,8 @@ protocol CameraSource {
     func stop()
 }
 
-// Session operations and sample delivery run on a serial queue. Only Vision
-// uses the detection interval. Preview and streaming keep their own rates.
+// Device control must not queue behind a slow Vision pass. Only the device
+// queue touches the session. Frame state belongs to the capture queue.
 final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBufferDelegate {
     var authorized: Bool { AVCaptureDevice.authorizationStatus(for: .video) == .authorized }
 
@@ -55,6 +55,9 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
     }
 
     private let queue = DispatchQueue(label: "CouchWatch.capture", qos: .userInitiated)
+    private let deviceQueue = DispatchQueue(label: "CouchWatch.device", qos: .userInitiated)
+    private let state = NSLock()
+    private var requested: UUID?
     private let context = CIContext(options: [.cacheIntermediates: false])
     private var detector: DogDetector?
     private var motion: DogMotion?
@@ -69,6 +72,7 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
     }
 
     private var session: AVCaptureSession?
+    private var clock: CMClock?
     private var output: AVCaptureVideoDataOutput?
     private var detection = DetectionSchedule(id: nil)
     private var nextFrame = ContinuousClock.now
@@ -76,6 +80,10 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
     private var deliver: ((Result<Frame, Error>) -> Void)?
 
     func setTracking(_ schedule: DetectionSchedule) {
+        deviceQueue.async { self.configureTracking(schedule) }
+    }
+
+    private func configureTracking(_ schedule: DetectionSchedule) {
         queue.async {
             if self.detection.id == schedule.id {
                 self.detection.interval = schedule.interval
@@ -94,9 +102,11 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
     }
 
     func start(tracking schedule: DetectionSchedule, _ receive: @escaping (Result<Frame, Error>) -> Void) {
-        setTracking(schedule)
-        queue.async {
+        let token = UUID()
+        state.withLock { requested = token }
+        deviceQueue.async {
             do {
+                guard self.state.withLock({ self.requested == token }) else { return }
                 guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for:.video, position:.unspecified)
                 else { throw CameraError.unavailable }
                 let session = AVCaptureSession()
@@ -113,28 +123,40 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
                     connection.automaticallyAdjustsVideoMirroring = false
                     connection.isVideoMirrored = false
                 }
-                self.cameraID = device.uniqueID
+                guard self.state.withLock({ self.requested == token }) else { return }
                 self.session = session
-                self.output = output
-                self.deliver = receive
-                self.nextFrame = .now
+                self.configureTracking(schedule)
+                self.queue.async {
+                    self.cameraID = device.uniqueID
+                    self.output = output
+                    self.deliver = receive
+                    self.nextFrame = .now
+                }
                 session.startRunning()
                 if !session.isRunning { throw CameraError.unavailable }
+                let clock = session.synchronizationClock
+                self.queue.async { self.clock = clock }
             } catch { receive(.failure(error)) }
         }
     }
 
     func stop() {
-        queue.async {
-            self.live = nil
-            self.detection = DetectionSchedule(id: nil)
-            self.detector = nil
-            self.motion = nil
-            self.deliver = nil
-            self.output?.setSampleBufferDelegate(nil, queue:nil)
+        state.withLock { requested = nil }
+        deviceQueue.async {
+            for case let output as AVCaptureVideoDataOutput in self.session?.outputs ?? [] {
+                output.setSampleBufferDelegate(nil, queue:nil)
+            }
             self.session?.stopRunning()
-            self.output = nil
             self.session = nil
+            self.queue.async {
+                self.live = nil
+                self.detection = DetectionSchedule(id: nil)
+                self.detector = nil
+                self.motion = nil
+                self.deliver = nil
+                self.output = nil
+                self.clock = nil
+            }
         }
     }
 
@@ -142,7 +164,7 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
                        from connection: AVCaptureConnection) {
         let now = ContinuousClock.now
         guard output === self.output else { return }
-        if let live, let clock = session?.synchronizationClock { live.offer(sample, clock: clock) }
+        if let live, let clock { live.offer(sample, clock: clock) }
         guard now >= nextFrame,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         nextFrame = now + .milliseconds(100)

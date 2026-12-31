@@ -47,6 +47,8 @@ struct NewSessionSetup: View {
                         .help("Preview the camera and mark the areas to watch.")
                     }
                 }
+            } else if monitor.loadingHistory {
+                ProgressView("Opening Activity…")
             } else {
                 Label("CouchWatch needs access to Activity to save your session.", systemImage: "exclamationmark.triangle")
                 Button(action: monitor.retryHistory) {

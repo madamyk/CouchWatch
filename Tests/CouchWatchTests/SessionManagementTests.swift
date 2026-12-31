@@ -90,6 +90,7 @@ final class SessionManagementTests: XCTestCase {
                 return try History(path: ":memory:")
             }, makeDogSoundSource: { source })
         defer { monitor.stop() }
+        await monitor.waitForWrites()
         XCTAssertFalse(monitor.canPrepare)
         monitor.prepare()
         await monitor.arm()
@@ -101,6 +102,7 @@ final class SessionManagementTests: XCTestCase {
         XCTAssertNotNil(monitor.error)
         available = true
         monitor.retryHistory()
+        await monitor.waitForWrites()
         XCTAssertNil(monitor.error)
         try await camera.preparePreview(monitor)
         await monitor.arm()

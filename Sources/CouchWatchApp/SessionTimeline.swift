@@ -93,8 +93,10 @@ struct EventImage: View {
         }
         .aspectRatio(16/9, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .onChange(of: event.id, initial: true) { _, id in
-            cached = event.photo.flatMap { NSImage(data: $0) }.map { (id, $0) }
+        .task(id: event.id) {
+            let data = try? await HistoryWorker().read { [event] in event.photo }
+            guard !Task.isCancelled else { return }
+            cached = data.flatMap { NSImage(data: $0) }.map { (event.id, $0) }
         }
     }
 }
@@ -188,15 +190,17 @@ struct SessionTimeline: View {
     }
 
     private func update(_ session: WatchSession, action: History.SessionAction) {
-        do {
-            try monitor.updateSession(session.id, action: action)
-            if action == .restore {
-                selection = monitor.sessions.first?.id == session.id ? nil : session.id
-            } else {
-                selection = nil
-                pinned = nil
-            }
-        } catch { sessionError = error.localizedDescription }
+        Task {
+            do {
+                try await monitor.updateSession(session.id, action: action)
+                if action == .restore {
+                    selection = monitor.sessions.first?.id == session.id ? nil : session.id
+                } else {
+                    selection = nil
+                    pinned = nil
+                }
+            } catch { sessionError = error.localizedDescription }
+        }
     }
 
     private var archiveItems: some View {

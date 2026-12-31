@@ -51,7 +51,7 @@ extension Monitor: RemoteWatch {}
     @Published private(set) var live: LiveCapture?
     @Published private(set) var microphoneOn = false
     @Published private(set) var permission = AVCaptureDevice.authorizationStatus(for: .audio)
-    typealias ServerFactory = @MainActor (NWEndpoint.Port, @escaping (Request) -> Response) throws -> DashboardServer
+    typealias ServerFactory = @MainActor (NWEndpoint.Port, @escaping LoopbackServer.Handler) throws -> DashboardServer
     private let makeServer: ServerFactory
     private var server: DashboardServer?
     private var assets: DashboardAssets?
@@ -272,7 +272,7 @@ extension Monitor: RemoteWatch {}
             // Automatic sessions don't need a fixed port and can't accidentally
             // forward to an unrelated service already using port 8080.
             let listener = try makeServer(cli == nil ? 8080 : .any) { [weak self] in
-                self?.respond($0) ?? Response(503)
+                await self?.serve($0) ?? Response(503)
             }
             server = listener
             listener.start { [weak self, weak listener] ready in
@@ -517,13 +517,65 @@ extension Monitor: RemoteWatch {}
         }
     }
 
-    func respond(_ request: Request) -> Response {
-        guard !reconnecting else { return Response(503) }
-        guard access?.accepts(request) == true else { return Response(403) }
+    private var pairingBudget = RequestBudget()
+    private var budgetID: UUID?
+    private var reports = 0
+    private(set) var reads = 0
+
+    // In-process callers supplying their own synchronous store.
+    func respond(_ request: Request) -> Response { route(request).render() }
+
+    func serve(_ request: Request) async -> Response {
+        guard !Task.isCancelled else { return Response(503) }
+        let pairing = access?.pairing?.id
+        if access?.authorized(request) == true {
+            if pairing != budgetID { pairingBudget = RequestBudget(); budgetID = pairing }
+            guard pairingBudget.admit(request) else { return Response(429) }
+        }
+        let job = route(request)
+        let controller = startController
+        let revision = controller?.historyRevision
+        let lease = live?.lease
+        let result: Response
+        switch job.kind {
+        case .ready:
+            let response = job.render()
+            if response.status == 204, let controller, controller.writing,
+               ["/pause", "/tracking", "/disarm", "/return-to-standby", "/standby/end", "/standby/new"].contains(request.path) {
+                await controller.waitForWrites()
+                guard pairing == access?.pairing?.id else { return Response(401) }
+                if controller.hasPendingSave { return Response(507) }
+            }
+            return response
+        case .storage:
+            guard reads < 4, controller?.historyUnavailable != true else { return Response(429) }
+            reads += 1
+            defer { reads -= 1 }
+            result = (try? await (controller?.worker ?? HistoryWorker()).read(job.render)) ?? Response(503)
+        case .live, .report:
+            guard reports < 4 else { return Response(429) }
+            reports += 1
+            defer { reports -= 1 }
+            result = await Task.detached(priority: .userInitiated, operation: job.render).value
+        }
+        // A pairing, archive or lease may have changed while work was queued.
+        guard !Task.isCancelled, !reconnecting, pairing == access?.pairing?.id,
+              access?.authorized(request) == true else { return Response(401) }
+        if job.kind == .live {
+            guard lease === live?.lease, lease?.valid() == true, monitor?.fresh == true else { return Response(410) }
+        } else if request.path != "/status" || request.headers["x-history-mode"] != "split" {
+            guard revision == controller?.historyRevision, controller?.historyUnavailable != true else { return Response(409) }
+        }
+        return result
+    }
+
+    private func route(_ request: Request) -> DashboardReply {
+        guard !reconnecting else { return DashboardReply(503) }
+        guard access?.accepts(request) == true else { return DashboardReply(403) }
         let path = request.path
         if request.method != "POST",
            let response = assets?.response(for: path, accent: monitor?.accentRGB ?? Accent.original) {
-            return response
+            return DashboardReply(response)
         }
         if path == "/pair" {
             let replacing = access?.pairing != nil
@@ -537,34 +589,34 @@ extension Monitor: RemoteWatch {}
                 clearContact()
                 endLive()
             }
-            return response
+            return DashboardReply(response)
         }
-        guard access?.authorized(request) == true, let csrf = access?.csrf else { return Response(401) }
-        guard let monitor else { return Response(503) }
+        guard access?.authorized(request) == true, let csrf = access?.csrf else { return DashboardReply(401) }
+        guard let monitor else { return DashboardReply(503) }
         monitor.tick()
         let actions = DashboardActions(monitor: monitor, dashboardActive: dashboardActive, pairingID: access?.pairing?.id)
-        if path.hasPrefix("/standby/") { return actions.standby(request) }
+        if path.hasPrefix("/standby/") { return DashboardReply(actions.standby(request)) }
         if request.method == "POST" {
             switch path {
             case "/push/enable", "/push/check", "/push/disable", "/push/test", "/push/mute":
-                return push.configure(request, session: startController?.currentSessionID)
+                return DashboardReply(push.configure(request, session: startController?.currentSessionID))
             case "/talk":
                 guard monitor.phase == .armed, monitor.fresh,
-                      request.headers["x-watch"] == monitor.watchID else { return Response(409) }
+                      request.headers["x-watch"] == monitor.watchID else { return DashboardReply(409) }
                 guard let live, request.headers["x-view"] == live.lease.id,
-                      live.lease.valid() else { return Response(410) }
+                      live.lease.valid() else { return DashboardReply(410) }
                 let response = talk.play(request.body)
                 if response.status == 204 { startController?.recordTalk(at: Date()) }
-                return response
+                return DashboardReply(response)
             case "/renew", "/end":
-                guard let live, let id = request.headers["x-view"], live.lease.id == id else { return Response(410) }
-                if path == "/end" { endLive(); return Response(204) }
-                return Response(live.lease.renew(id) ? 204 : 410)
+                guard let live, let id = request.headers["x-view"], live.lease.id == id else { return DashboardReply(410) }
+                if path == "/end" { endLive(); return DashboardReply(204) }
+                return DashboardReply(live.lease.renew(id) ? 204 : 410)
             default:
-                return actions.watch(request) {
+                return DashboardReply(actions.watch(request) {
                     if let replacing = request.headers["x-replace-view"], live?.lease.id != replacing { return Response(410) }
                     return startLive(on: monitor)
-                }
+                })
             }
         }
 
@@ -583,9 +635,14 @@ extension Monitor: RemoteWatch {}
                     dashboardActive = true
                 }
             }
-            var response = content.status(csrf: csrf, dashboardVersion: dashboardVersion, outdated: outdated)
-            if let cookie = access?.renewCookie(request) { response.fields["Set-Cookie"] = cookie }
-            return response
+            let compact = request.headers["x-history-mode"] == "split"
+            if !compact && startController?.historyUnavailable == true { return DashboardReply(503) }
+            return content.status(csrf: csrf, dashboardVersion: dashboardVersion, outdated: outdated,
+                                  compact: compact, cookie: access?.renewCookie(request))
+        }
+        if path == "/history" || path.hasPrefix("/session/") {
+            guard let controller = startController, !controller.historyUnavailable else { return DashboardReply(503) }
+            return content.history(path, revision: controller.historyRevision)
         }
         return content.media(request)
     }

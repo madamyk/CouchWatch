@@ -143,6 +143,7 @@ import CouchWatch
     }
 
     private func stopDogSoundSource() {
+        safety.attach(microphone: nil)
         audio?.stop()
         audio = nil
         soundListening = false
@@ -153,23 +154,24 @@ import CouchWatch
         stopDogSoundSource()
         guard soundEnabled, phase == .armed, let session, let history else { return }
         soundIssue = nil
-        let recording = SessionAudio(session: session, history: history) { [weak self, id = session.id] change in
+        let recording = SessionAudio(session: session, history: history, worker: worker) { [weak self, id = session.id] change in
             guard let self, self.session?.id == id else { return }
             self.receiveAudio(change, sessionID: id)
         }
         audio = recording
-        recording.start(makeDogSoundSource(), barks: detectBarks, whimpersAndHowls: detectWhimpersAndHowls,
+        let source = makeDogSoundSource()
+        recording.start(source, barks: detectBarks, whimpersAndHowls: detectWhimpersAndHowls,
                         saveClips: saveSoundClips)
+        safety.attach(microphone: source)
     }
 
     func recordTalk(at time: Date) {
         guard phase == .armed, let id = session?.id, let history else { return }
         let marker = DogSound(kind: .talk, time: time)
-        do {
-            try history.recordSound(marker, session: id)
-            receiveAudio(.episode(marker), sessionID: id)
-        } catch {
-            diagnostic(.tracking, "Couldn’t save voice message timestamp.")
+        worker.submit({ try history.recordSound(marker, session: id) }) { [weak self] result in
+            guard let self, self.session?.id == id else { return }
+            if case .success = result { self.receiveAudio(.episode(marker), sessionID: id) }
+            else { diagnostic(.tracking, "Couldn’t save voice message timestamp.") }
         }
     }
 
@@ -255,15 +257,12 @@ import CouchWatch
         latest = VisitObservation(assessment: .watching)
         drawing = false
         if !newValue {
-            do {
-                let now = Date()
-                session?.recordLocation(.unknown, at: now, interval: detectionInterval)
-                if let session {
-                    let changes = tracker?.finish(.trackingOff, at: now) ?? []
-                    try recordVisits(changes, session: session.id, at: now, outside: session.outside)
-                    try refresh()
-                }
-            } catch { self.error = error.localizedDescription }
+            let now = Date()
+            session?.recordLocation(.unknown, at: now, interval: detectionInterval)
+            if let session {
+                let changes = tracker?.finish(.trackingOff, at: now) ?? []
+                recordVisits(changes, session: session.id, at: now, outside: session.outside, reload: true)
+            }
         }
     }
 
@@ -303,7 +302,7 @@ import CouchWatch
     @Published var error: String?
     @Published private(set) var saveIssue: String?
     private var pendingFinish: (watch: WatchSession, visits: [Visit], time: Date)?
-    var hasPendingSave: Bool { pendingFinish != nil }
+    var hasPendingSave: Bool { pendingFinish != nil && !saving }
     private var key: String?
     @Published private(set) var hasSavedView = false
     @Published private(set) var checkingStandbyAccess = false
@@ -337,16 +336,45 @@ import CouchWatch
         return timer.remaining() > 0 && timer.deadline < timer.started + .seconds(WatchTimer.maxSeconds)
     }
     func stream(to view: LiveCapture?) {
+        safety.attach(live: view)
         camera.stream(to: view)
         audio?.stream(to: view)
     }
     private var timer: WatchTimer?
+    private let safety = CaptureSafety()
     private var ticker: Timer?
     private var activity: NSObjectProtocol?
     private var tracker: AreaTracker?
     private var presence = VisitPresence()
     private let loadHistory: () throws -> History
-    private var history: History?
+    private(set) var history: History?
+    let worker: HistoryWorker
+    @Published private(set) var loadingHistory = false
+    @Published private(set) var saving = false
+    private var finishing: Standby?
+    @Published private var startingSession = false
+    private var startingChecks: [Frame] = []
+    private var pendingClosures: [UUID: Visit] = [:]
+    @Published private var pendingWrites = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var historyRevision = UUID()
+    private var refreshing = false
+    private var mutations = 0
+    var historyChanging: Bool { mutations > 0 }
+    private var expiry: Date?
+    var historyUnavailable: Bool { historyChanging || (expiry.map { $0 <= Date() } ?? false) }
+    var writing: Bool { loadingHistory || pendingWrites > 0 || saving || startingSession || historyChanging }
+
+    func waitForWrites() async {
+        if writing { await withCheckedContinuation { waiters.append($0) } }
+    }
+
+    private func notifyWaiters() {
+        guard !writing else { return }
+        let ready = waiters
+        waiters.removeAll()
+        for waiter in ready { waiter.resume() }
+    }
     private var generation = UUID()
     private var lastUpdate = ContinuousClock.now
     private var nextCleanup = ContinuousClock.now
@@ -354,10 +382,11 @@ import CouchWatch
     var ready: Bool { canPrepare && image != nil && (!trackingEnabled || (!drawing && WatchArea.valid(areas))) }
     @Published private(set) var restartingForUpdate = false
     var canPrepare: Bool {
-        !restartingForUpdate && !checkingStandbyAccess && !requestingSound && history != nil && saveIssue == nil
+        !restartingForUpdate && !checkingStandbyAccess && !requestingSound && history != nil &&
+            saveIssue == nil && !saving && !startingSession && !hasPendingSave && (!paused || pendingWrites == 0)
     }
     var canRestartForUpdate: Bool {
-        phase == .idle && session == nil && !hasPendingSave && !checkingStandbyAccess && !requestingSound && !restartingForUpdate
+        phase == .idle && session == nil && !writing && !hasPendingSave && !checkingStandbyAccess && !requestingSound && !restartingForUpdate
     }
 
     func beginUpdateRestart() -> Bool {
@@ -377,7 +406,7 @@ import CouchWatch
         return elapsed(Double((countdown + 59) / 60 * 60))
     }
 
-    private static func openHistory() throws -> History {
+    nonisolated private static func openHistory() throws -> History {
         #if DEBUG
         let folder = "DogCamDebug"
         #else
@@ -395,8 +424,9 @@ import CouchWatch
 
     init(defaults: UserDefaults = .standard, history: History? = nil, camera: CameraSource = Camera(),
          remote: Remote? = nil, requestMicrophone: (() async -> Bool)? = nil,
-         loadHistory: (() throws -> History)? = nil,
+         loadHistory: (() throws -> History)? = nil, worker: HistoryWorker? = nil,
          makeDogSoundSource: (() -> DogSoundSource)? = nil) {
+        self.worker = worker ?? HistoryWorker(callerOwned: history != nil)
         self.loadHistory = loadHistory ?? { try history ?? Self.openHistory() }
         keepDisplayAwake = defaults.bool(forKey: "keepDisplayAwake")
         saveSoundClips = defaults.object(forKey: "saveSoundClips") as? Bool ?? true
@@ -441,15 +471,24 @@ import CouchWatch
     }
 
     func retryHistory() {
-        guard history == nil, phase == .idle else { return }
-        do {
-            history = try loadHistory()
-            try refresh()
-            error = nil
-            restoreStandby()
-        } catch {
-            history = nil
-            self.error = "Monitoring unavailable. " + error.localizedDescription
+        guard history == nil, phase == .idle, !loadingHistory else { return }
+        loadingHistory = true
+        worker.submit({ [loadHistory] in
+            let db = try loadHistory()
+            return (db, try HistoryWorker.Catalog(db))
+        }) { [weak self] result in
+            guard let self else { return }
+            self.loadingHistory = false
+            defer { self.notifyWaiters() }
+            do {
+                let (db, catalog) = try result.get()
+                self.history = db
+                self.install(catalog)
+                self.error = nil
+                self.restoreStandby()
+            } catch {
+                self.error = "Monitoring unavailable. " + error.localizedDescription
+            }
         }
     }
 
@@ -598,6 +637,7 @@ import CouchWatch
     }
 
     func revokeRemoteStart() {
+        finishing = nil
         if remoteStartPairing != nil { stop(); return }
         // Revoke a phone resume without ending a locally started session.
         guard let grant = standby, grant.pairing != nil else { return }
@@ -680,17 +720,19 @@ import CouchWatch
             }
             hasAccess = true
             lastUpdate = .now
-            camera.start(tracking: schedule) { [weak self] result in
-                DispatchQueue.main.async {
-                    guard let self, self.generation == token else { return }
-                    do { try self.receive(result.get()) }
-                    catch {
-                        diagnostic(.camera, "Camera or recording error (\((error as NSError).code))")
-                        self.stop()
-                        self.error = error.localizedDescription
-                    }
+            guard let timer, timer.remaining() > 0 else { expire(); return }
+            let inbox = FrameInbox { [weak self] result in
+                guard let self, self.generation == token else { return }
+                do { try self.receive(result.get()) }
+                catch {
+                    diagnostic(.camera, "Camera or recording error (\((error as NSError).code))")
+                    self.stop()
+                    self.error = error.localizedDescription
                 }
             }
+            camera.start(tracking: schedule, inbox.offer)
+            let limit = min(timer.deadline, standby?.limit?.deadline ?? timer.deadline)
+            safety.arm(until: limit, authorized: { [camera] in camera.authorized }, stop: camera.stop)
         }
     }
 
@@ -699,6 +741,7 @@ import CouchWatch
             expire()
             return
         }
+        guard safety.check() else { stop(stalled: true); return }
         guard Date().timeIntervalSince(frame.time) < 3 else {
             if let result = frame.detection, frame.detectionID == detectionID {
                 diagnostic(.tracking, "Discarded frame older than 3s · " + result.summary)
@@ -727,16 +770,25 @@ import CouchWatch
             drawing = false
         }
         image = frame.image
-        if let limit = standby?.limit {
-            // Validate the frame before saving history, but count warm-up against the chosen duration.
-            startWatch(limit, at: frame.time)
-            if phase != .armed {
-                stop()
-                error = error ?? "Couldn’t start the watch. Prepare the camera again."
-                return
+        if startingSession {
+            if frame.detectionID != nil {
+                guard startingChecks.count < 8 else {
+                    stop()
+                    error = "Monitoring stopped because storage fell behind."
+                    return
+                }
+                startingChecks.append(frame)
             }
-            // This validated frame is also the first scheduled visit check.
+            return
         }
+        if let limit = standby?.limit {
+            startWatch(limit, at: frame.time, first: frame)
+            return
+        }
+        process(frame)
+    }
+
+    private func process(_ frame: Frame) {
         if phase == .armed, trackingEnabled,
            frame.detectionID == nil || frame.detectionID == detectionID {
             audio?.remember(frame)
@@ -777,12 +829,11 @@ import CouchWatch
         latest = sample
         diagnostic(.tracking, location + progress + result.summary)
         if !changes.isEmpty {
-            try recordVisits(changes, session: session.id, at: frame.time,
-                             outside: previous != tracker?.current?.id ? session.outside : nil)
-            if previous != tracker?.current?.id {
-                if let entered = tracker?.current {
-                    remote.push.notify(.entry(entered.area), session: session.id, preferences: alerts, dogName: dogName)
-                }
+            let changed = previous != current?.id
+            recordVisits(changes, session: session.id, at: frame.time,
+                         outside: changed ? session.outside : nil, reload: changed,
+                         entered: changed ? current?.area : nil)
+            if changed {
                 if let closed = changes.first(where: { $0.end != nil }) {
                     if closed.reason == .lost {
                         diagnostic(.tracking, "Visit ended at last sighting · No confirmed exit")
@@ -792,7 +843,6 @@ import CouchWatch
                 } else {
                     diagnostic(.tracking, "Confirmed entry")
                 }
-                try refresh()
             }
         }
     }
@@ -802,24 +852,57 @@ import CouchWatch
         guard let limit = choice.timer(), await canBeginLocally(), limit.remaining() > 0 else { return }
         if case .minutes(let value) = choice { minutes = value }
         startWatch(limit)
+        await waitForWrites()
     }
 
-    private func startWatch(_ watchTimer: WatchTimer, at now: Date = Date()) {
+    private func startWatch(_ watchTimer: WatchTimer, at now: Date = Date(), first: Frame? = nil) {
         guard phase == .preparing, ready, let history,
               timer?.remaining() ?? 0 > 0, lastUpdate.duration(to:.now) < .seconds(3) else { return }
         if !WatchArea.valid(areas) { areas = [.couch] }
         trimAreaNames()
         let resuming = paused
         var watch = session ?? WatchSession(start: now, areas: areas)
-        guard watchTimer.remaining() > 0 else { return }
-        do {
-            if resuming {
-                watch.resume(at: now)
-                try history.record([], session: watch.id, at: now, pauses: watch.pauses)
-            } else {
-                try history.begin(watch)
+        guard watchTimer.remaining() > 0, let preparation = timer else { stop(); return }
+        let startDeadline = min(watchTimer.deadline, preparation.deadline)
+        guard safety.check(renew: startDeadline) else { stop(); return }
+        timer = WatchTimer(deadline: startDeadline)
+        if resuming { watch.resume(at: now) }
+        let token = generation
+        startingSession = true
+        worker.submit({ [watch] in
+            if resuming { try history.record([], session: watch.id, at: now, pauses: watch.pauses) }
+            else { try history.begin(watch) }
+        }) { [weak self, watch] result in
+            guard let self else { return }
+            self.startingSession = false
+            defer { self.notifyWaiters() }
+            if case .failure(let failure) = result {
+                if self.generation == token { self.stop(); self.error = failure.localizedDescription }
+                return
             }
-        } catch { self.error = error.localizedDescription; return }
+            guard self.generation == token, self.phase == .preparing,
+                  watchTimer.remaining() > 0, self.safety.check(renew: watchTimer.deadline) else {
+                // A stop or revoke can win while SQLite is creating the session.
+                if self.generation == token { self.stop() }
+                if !resuming {
+                    self.pendingFinish = (watch, [], Date())
+                    self.retrySessionSave()
+                } else if let paused = self.session, paused.paused {
+                    self.recordVisits([], session: paused.id, at: Date(), outside: paused.outside,
+                                      pauses: paused.pauses, reload: true)
+                }
+                return
+            }
+            self.completeStart(watch, watchTimer, resuming: resuming)
+            let checks = self.startingChecks
+            self.startingChecks.removeAll()
+            if let first { self.process(first) }
+            for frame in checks where self.phase == .armed { self.process(frame) }
+        }
+    }
+
+    private func completeStart(_ watch: WatchSession, _ watchTimer: WatchTimer, resuming: Bool) {
+        historyRevision = UUID()
         if standby == nil {
             savePreparedAreas()
             approveStandby()
@@ -861,6 +944,7 @@ import CouchWatch
         guard canExtend else { return }
         diagnostic(.camera, "Watch extended")
         timer?.extend()
+        if let timer, !safety.check(renew: timer.deadline) { stop(stalled: true); return }
         tick()
     }
     @discardableResult func pauseFromPhone() -> Bool {
@@ -881,21 +965,18 @@ import CouchWatch
         countdown = timer.remaining()
         session?.pause(at: now)
         guard let watch = session, watch.paused else { stop(); return false }
-        do {
-            let changes = tracker?.finish(.paused, at: now) ?? []
-            try recordVisits(changes, session: watch.id, at: now, outside: watch.outside, pauses: watch.pauses)
-            tracker = nil
-            try refresh()
-            diagnostic(.camera, "Watch paused · Camera and microphone off")
-            return true
-        } catch {
-            stop()
-            self.error = error.localizedDescription
-            return false
-        }
+        let changes = tracker?.finish(.paused, at: now) ?? []
+        tracker = nil
+        recordVisits(changes, session: watch.id, at: now, outside: watch.outside, pauses: watch.pauses, reload: true)
+        diagnostic(.camera, "Watch paused · Camera and microphone off")
+        return paused
     }
 
     private func releaseCamera() {
+        startingChecks.removeAll()
+        safety.attach(microphone: nil)
+        safety.attach(live: nil)
+        safety.disarm()
         localDisplayControl = false
         updateDisplayActivity()
         stopDogSoundSource()
@@ -904,7 +985,6 @@ import CouchWatch
         soundIssue = nil
         remote.endLive()
         generation = UUID()
-        camera.stop()
         presence = VisitPresence()
         image = nil
         key = nil
@@ -922,7 +1002,7 @@ import CouchWatch
         let samePhone = remoteStartPairing == nil || remoteStartPairing == pairing
         let next = Standby(pairing: samePhone ? pairing : nil, cameraKey: cameraKey, areas: session.areas)
         finish(stalled: false, next: next)
-        return standby?.token == next.token
+        return saving || standby?.token == next.token
     }
 
     private func expire() {
@@ -940,22 +1020,45 @@ import CouchWatch
 
     @discardableResult func stop(stalled: Bool = false) -> Bool {
         finish(stalled: stalled, next: nil)
-        return !hasPendingSave
+        return saving || !hasPendingSave
     }
 
-    private func recordVisits(_ changes: [Visit], session: UUID, at time: Date,
-                              outside: [DateInterval]?, pauses: [WatchSession.Pause]? = nil) throws {
-        do {
-            try history?.record(changes, session: session, at: time, outside: outside, pauses: pauses)
-        } catch {
-            // The tracker already dropped closed visits. Carry them into the final
-            // transaction. On a move, finish() also closes the newly opened visit.
-            finish(stalled: false, next: nil, unsavedClosures: changes.filter { $0.end != nil })
-            throw error
+    private func recordVisits(_ changes: [Visit], session id: UUID, at time: Date,
+                              outside: [DateInterval]?, pauses: [WatchSession.Pause]? = nil,
+                              reload: Bool, entered: WatchArea? = nil) {
+        guard let history else { return }
+        // Keep closures until commit. Stop may arrive before the callback.
+        for visit in changes where visit.end != nil { pendingClosures[visit.id] = visit }
+        guard pendingWrites < 8 else {
+            stop()
+            error = "Monitoring stopped because storage fell behind."
+            return
+        }
+        pendingWrites += 1
+        worker.submit({
+            try history.record(changes, session: id, at: time, outside: outside, pauses: pauses)
+            return reload ? try HistoryWorker.Catalog(history) : nil
+        }) { [weak self] result in
+            guard let self else { return }
+            self.pendingWrites -= 1
+            defer { self.notifyWaiters() }
+            guard self.session?.id == id else { return }
+            do {
+                let catalog = try result.get()
+                for visit in changes { self.pendingClosures[visit.id] = nil }
+                if let catalog { self.install(catalog) }
+                if let entered {
+                    self.remote.push.notify(.entry(entered), session: id, preferences: self.alerts, dogName: self.dogName)
+                }
+            } catch {
+                self.stop()
+                self.error = error.localizedDescription
+            }
         }
     }
 
-    private func finish(stalled: Bool, next: Standby?, unsavedClosures: [Visit] = []) {
+    private func finish(stalled: Bool, next: Standby?) {
+        if next == nil { finishing = nil }
         guard phase != .idle || standby != nil else { return }
         standby = nil
         remoteStartPairing = nil
@@ -964,87 +1067,129 @@ import CouchWatch
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         timer = nil
-        defer {
+        if var watch = session {
+            let now = Date()
+            watch.resume(at: now)
+            let end = stalled ? tracker?.current?.lastSeen ?? now : now
+            let changes = Array(pendingClosures.values) + (tracker?.finish(stalled ? .interrupted : .stopped, at: end) ?? [])
+            pendingClosures.removeAll()
+            pendingFinish = (watch, changes, now)
+            historyRevision = UUID()
+            finishing = next
             session = nil
             tracker = nil
-            // Keep phone overrides through standby without overwriting Mac defaults.
-            if standby == nil {
-                detectBarks = defaults.bool(forKey: "detectBarks")
-                detectWhimpersAndHowls = defaults.bool(forKey: "detectWhimpersAndHowls")
-                applyTracking(defaults.object(forKey: "trackCouchVisits") as? Bool ?? true)
-                currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
-            }
-        }
-        if var session {
-            let now = Date()
-            session.resume(at: now)
-            let end = stalled ? tracker?.current?.lastSeen ?? now : now
-            let changes = unsavedClosures + (tracker?.finish(stalled ? .interrupted : .stopped, at: end) ?? [])
-            pendingFinish = (session, changes, now)
+            visits.removeAll { $0.session == watch.id }
+            allSessions.removeAll { $0.id == watch.id }
             retrySessionSave()
-        }
-        if saveIssue == nil, let next, !next.expired {
-            enterStandby(next)
+        } else {
+            resetOverrides()
         }
     }
 
-    // Keep the original stop time and final visit edits for retry. Retrying
-    // never restarts capture or grants a new remote start.
+    private func resetOverrides() {
+        detectBarks = defaults.bool(forKey: "detectBarks")
+        detectWhimpersAndHowls = defaults.bool(forKey: "detectWhimpersAndHowls")
+        applyTracking(defaults.object(forKey: "trackCouchVisits") as? Bool ?? true)
+        currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
+    }
+
+    // Only the original successful save can enter standby. A retry or revoke
+    // must never grant a new remote start.
     func retrySessionSave() {
-        guard phase == .idle, let history else { return }
-        do {
-            if let pending = pendingFinish {
+        guard phase == .idle, let history, !saving else { return }
+        saving = true
+        let pending = pendingFinish
+        worker.submit({
+            if let pending {
                 try history.record(pending.visits, session: pending.watch.id, at: pending.time, ending: true,
                                    outside: pending.watch.outside, pauses: pending.watch.pauses)
-                pendingFinish = nil
             }
-            try refresh()
-            saveIssue = nil
-        } catch {
-            if let session {
-                allSessions.removeAll { $0.id == session.id }
-                visits.removeAll { $0.session == session.id }
+            return Result { try HistoryWorker.Catalog(history) }
+        }) { [weak self] result in
+            guard let self else { return }
+            defer { self.notifyWaiters() }
+            self.saving = false
+            let next = self.finishing
+            self.finishing = nil
+            do {
+                let reload = try result.get()
+                self.pendingFinish = nil
+                self.historyRevision = UUID()
+                try self.apply(reload)
+                self.saveIssue = nil
+                if let next, !next.expired, next.pairing == nil || next.pairing == self.standbyPairing {
+                    self.enterStandby(next)
+                    return
+                }
+            } catch {
+                self.saveIssue = (self.hasPendingSave ? "Camera off. Session not saved. Retry before quitting. " :
+                                  "Camera off. Couldn’t reload Activity. ") + error.localizedDescription
             }
-            saveIssue = (hasPendingSave ? "Camera off. Session not saved. Retry before quitting. " :
-                            "Camera off. Couldn’t reload Activity. ") + error.localizedDescription
+            self.resetOverrides()
         }
     }
 
     func remove(_ visit: Visit) {
-        do { try history?.delete(visit.id); try refresh() }
-        catch { self.error = error.localizedDescription }
-    }
-    func updateSession(_ id: UUID, action: History.SessionAction) throws {
-        do { try history?.updateSession(id, action: action) }
-        catch {
-            // An expired session may have been purged during the attempted restore.
-            try? refresh()
-            throw error
+        mutate({ try $0.delete(visit.id) }) { [weak self] result in
+            if case .failure(let issue) = result { self?.error = issue.localizedDescription }
         }
-        try refresh()
     }
 
-    private func refresh() throws {
-        let retained: [Visit]
-        var catalog: [WatchSession]
-        do {
-            retained = try history?.visits(now: Date()) ?? []
-            catalog = try history?.catalog(visits: retained) ?? []
-        } catch {
-            // A committed archive or deletion may have invalidated both lists.
+    func updateSession(_ id: UUID, action: History.SessionAction) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            mutate({ try $0.updateSession(id, action: action) }) { continuation.resume(with: $0) }
+        }
+    }
+
+    private func mutate(_ operation: @escaping (History) throws -> Void,
+                        complete: @escaping (Result<Void, Error>) -> Void) {
+        guard let history else { complete(.failure(CocoaError(.fileReadUnknown))); return }
+        mutations += 1
+        historyRevision = UUID()
+        worker.submit({
+            let outcome = Result { try operation(history) }
+            return (outcome, Result { try HistoryWorker.Catalog(history) })
+        }) { result in
+            self.mutations -= 1
+            self.historyRevision = UUID()
+            defer { self.notifyWaiters() }
+            complete(Result {
+                let (outcome, reload) = try result.get()
+                try self.apply(reload)
+                try outcome.get()
+            })
+        }
+    }
+
+    private func apply(_ result: Result<HistoryWorker.Catalog, Error>) throws {
+        do { install(try result.get()) }
+        catch {
             visits = []
             allSessions = []
+            historyRevision = UUID()
+            expiry = nil
             nextCleanup = .now + .seconds(5)
             throw error
         }
-        if phase == .armed, let session, let index = catalog.firstIndex(where: { $0.id == session.id }) {
-            catalog[index] = session
+    }
+
+    private func install(_ snapshot: HistoryWorker.Catalog) {
+        // The dashboard refreshes its selected live timeline independently.
+        // Heartbeats, new detections and routine maintenance need no menu reload.
+        if expiry.map({ $0 <= Date() }) == true || snapshot.sessions.count != allSessions.count {
+            historyRevision = UUID()
+        }
+        expiry = snapshot.expiry
+        var catalog = snapshot.sessions
+        if let session {
+            if let index = catalog.firstIndex(where: { $0.id == session.id }) { catalog[index] = session }
+            else { catalog.insert(session, at: 0) }
         }
         if let pending = pendingFinish {
-            visits = retained.filter { $0.session != pending.watch.id }
+            visits = snapshot.visits.filter { $0.session != pending.watch.id }
             allSessions = catalog.filter { $0.id != pending.watch.id }
         } else {
-            visits = retained
+            visits = snapshot.visits
             allSessions = catalog
         }
         nextCleanup = .now + .seconds(60)
@@ -1060,7 +1205,7 @@ import CouchWatch
 
     func tick() {
         defer { remote.tick() }
-        guard history != nil else { return }
+        guard let history else { return }
         if phase == .armed {
             sampleEnergy()
             audio?.finishClips()
@@ -1075,19 +1220,24 @@ import CouchWatch
             countdown = timer.remaining()
             if countdown == 0 {
                 expire()
-            } else if hasAccess && lastUpdate.duration(to:.now) > .seconds(10) {
+            } else if hasAccess && (!safety.check(renew: min(timer.deadline, standby?.limit?.deadline ?? timer.deadline))
+                                    || lastUpdate.duration(to:.now) > .seconds(10)) {
                 stop(stalled:true)
                 error = "Camera stopped delivering frames. Monitoring ended. Prepare again to retry."
             }
         }
         if let session, ContinuousClock.now >= nextHeartbeat {
             nextHeartbeat = .now + .seconds(30)
-            do { try history?.record([], session: session.id, at: now, outside: session.outside) }
-            catch { self.error = error.localizedDescription }
+            recordVisits([], session: session.id, at: now, outside: session.outside, reload: false)
         }
-        if ContinuousClock.now >= nextCleanup || visits.contains(where: { !$0.visible(at: now) }) {
-            do { try refresh() }
-            catch { self.error = error.localizedDescription }
+        if !refreshing && (ContinuousClock.now >= nextCleanup || expiry.map({ $0 <= now }) == true) {
+            refreshing = true
+            worker.submit({ try HistoryWorker.Catalog(history) }) { [weak self] result in
+                guard let self else { return }
+                self.refreshing = false
+                do { try self.apply(result) }
+                catch { self.error = error.localizedDescription }
+            }
         }
     }
 }

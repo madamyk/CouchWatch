@@ -1,6 +1,6 @@
 'use strict';
 
-function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, getStatus}) {
+function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, getStatus, request}) {
   const reasons = {paused:'Paused', open:'In progress', exit:'Left area', interrupted:'Interrupted', stopped:'Watch ended', trackingOff:'Tracking turned off'};
   let picture, historyKey;
   function closePhoto() {
@@ -443,11 +443,70 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       }
     }
   }
-  $('sessions').onchange = () => { const data = getStatus(); if (data) timeline(data); };
+  // Keep the control poll independent of history I/O. Only the selected
+  // session needs a timeline, and a completed one is stable until invalidated.
+  let catalog, detail, loading, sequence = 0;
+  function clearHistory() {
+    ++sequence;
+    loading = catalog = detail = undefined;
+    historyKey = menuKey = undefined;
+    $('visits').hidden = false;
+    timeline({sessions:[], visits:[]});
+  }
+  function render(data) {
+    if (!data.historyRevision) return timeline(data); // Older Mac or local preview.
+    return load(data);
+  }
+  async function load(data) {
+    const revision = data.historyRevision;
+    const selected = $('sessions').value;
+    if (loading?.revision === revision && loading.selected === selected) return;
+    const token = ++sequence;
+    loading = {revision, selected};
+    try {
+      if (catalog?.revision !== revision) {
+        // A revision can mean that the displayed visit was just archived.
+        closePhoto();
+        resetPreview();
+        $('timeline').hidden = true;
+        $('visits').hidden = true;
+        historyKey = undefined;
+        detail = undefined;
+        const index = await (await request('/history')).json();
+        if (token !== sequence) return;
+        if (index.revision !== revision) return clearHistory();
+        catalog = index;
+      }
+      const list = catalog.sessions;
+      const watch = list.find(s => s.id === selected) || list[0];
+      if (!watch) {
+        $('visits').hidden = false;
+        return timeline({...data, sessions:[], visits:[]});
+      }
+      if (watch.active || detail?.sessions[0]?.id !== watch.id) {
+        const result = await (await request('/session/' + watch.id)).json();
+        if (token !== sequence) return;
+        if (result.revision !== revision || result.sessions[0]?.id !== watch.id) return clearHistory();
+        detail = result;
+      }
+      const sessions = list.map(s => s.id === watch.id ? detail.sessions[0] : s);
+      $('visits').hidden = false;
+      timeline({...data, sessions, visits:detail.visits});
+    } catch {
+      if (token === sequence) clearHistory();
+    } finally {
+      if (token === sequence) loading = undefined;
+    }
+  }
+  $('sessions').onchange = () => { const data = getStatus(); if (data) return render(data); };
 
   return {
-    render: timeline,
-    hide() { closePhoto(); resetPreview(); },
+    render,
+    hide() {
+      if (catalog || loading) clearHistory();
+      closePhoto();
+      resetPreview();
+    },
     invalidate() { historyKey = menuKey = undefined; }
   };
 }

@@ -1,6 +1,20 @@
 import AppKit
 import CouchWatch
 
+/// Only immutable snapshots leave the control actor. Storage work must
+/// use the same serial executor as the monitor, including lazy photo reads.
+struct DashboardReply {
+    enum Kind { case ready, report, storage, live }
+    let kind: Kind
+    let render: () -> Response
+    init(_ kind: Kind, render: @escaping () -> Response) {
+        self.kind = kind
+        self.render = render
+    }
+    init(_ value: Response) { self.init(.ready) { value } }
+    init(_ status: Int) { self.init(Response(status)) }
+}
+
 /// Read-only responses for an already authenticated browser. Remote owns
 /// authentication, lease changes, cookie renewal and connection state.
 @MainActor struct DashboardContent {
@@ -8,7 +22,7 @@ import CouchWatch
     let remote: Remote
     private var startController: Monitor? { monitor as? Monitor }
 
-    func status(csrf: String, dashboardVersion: String?, outdated: Bool, now: Date = Date()) -> Response {
+    func status(csrf: String, dashboardVersion: String?, outdated: Bool, compact: Bool, cookie: String?, now: Date = Date()) -> DashboardReply {
         let armed = monitor.phase == .armed
         let observation: PhoneObservation
         if startController?.hasPendingSave == true {
@@ -36,7 +50,12 @@ import CouchWatch
         status["title"] = monitor.header
         status["canTrack"] = monitor.canTrack
         status["interval"] = monitor.detectionInterval.rawValue
-        addHistory(to: &status, now: now, outdated: outdated)
+        let split = compact && startController != nil
+        if split, let controller = startController {
+            status["historyRevision"] = controller.historyUnavailable ? "pending" : controller.historyRevision.uuidString
+        }
+        let watches = split ? [] : monitor.sessions
+        let rows = split ? [] : monitor.visits
         addNotifications(to: &status, now: now)
         addStandby(to: &status, now: now, outdated: outdated)
         addDetection(to: &status, armed: armed)
@@ -47,15 +66,43 @@ import CouchWatch
             "audio": live?.hasSound ?? false, "fallback": live?.fallback ?? false,
             "restartForAudio": remote.restartForAudio, "liveSoundOff": remote.liveSound == .off]
         status.merge(media) { _, value in value }
-        return Response.json(status)
+        return DashboardReply(.report) { [status] in
+            var fields = status
+            if !split { Self.addHistory(to: &fields, watches: watches, rows: rows, now: now, outdated: outdated) }
+            var response = Response.json(fields)
+            response.fields["Set-Cookie"] = cookie
+            return response
+        }
     }
 
-    private func addHistory(to status: inout [String:Any], now: Date, outdated: Bool) {
-        let retained = monitor.visits.filter { $0.visible(at: now) }
+    func history(_ path: String, revision: UUID, now: Date = Date()) -> DashboardReply {
+        let watches = monitor.sessions
+        if path == "/history" {
+            return DashboardReply(.report) {
+                let list: [[String:Any]] = watches.map {
+                    ["id": $0.id.uuidString, "start": $0.start.timeIntervalSince1970,
+                     "end": ($0.end ?? now).timeIntervalSince1970, "active": $0.end == nil]
+                }
+                return .json(["sessions": list, "revision": revision.uuidString])
+            }
+        }
+        guard let id = UUID(uuidString: String(path.dropFirst("/session/".count))),
+              let watch = watches.first(where: { $0.id == id }) else { return DashboardReply(404) }
+        let rows = monitor.visits
+        return DashboardReply(.report) {
+            var fields: [String:Any] = ["revision": revision.uuidString]
+            Self.addHistory(to: &fields, watches: [watch], rows: rows.filter { $0.session == id }, now: now, outdated: false)
+            return .json(fields)
+        }
+    }
+
+    nonisolated private static func addHistory(to status: inout [String:Any], watches: [WatchSession],
+                                               rows: [Visit], now: Date, outdated: Bool) {
+        let retained = rows.filter { $0.visible(at: now) }
         let groups = Dictionary(grouping: retained, by: \.session)
         var visits: [[String:Any]] = []
         var sessions: [[String:Any]] = []
-        for watch in monitor.sessions {
+        for watch in watches {
             let report = SessionReview(watch, visits: groups[watch.id] ?? [], now: now)
             let summaries: [[String:Any]] = report.breakdown.map { item in
                 ["id": item.id, "name": item.name, "color": String(format: "#%06X", item.color ?? 0x849095),
@@ -156,38 +203,49 @@ import CouchWatch
         status["onFill"] = tint.luminance > 0.179 ? "#101116" : "#ffffff"
     }
 
-    func media(_ request: Request) -> Response {
+    func media(_ request: Request) -> DashboardReply {
         let path = request.path
-        if path.hasPrefix("/sound-clip/") {
-            guard let id = UUID(uuidString: String(path.dropFirst("/sound-clip/".count))),
-                  let wav = startController?.soundClip(id) else { return Response(404) }
-            var response = Response(200, wav, "audio/wav")
-            response.fields["Accept-Ranges"] = "bytes"
-            return response.ranged(request.headers["range"])
+        let db = startController?.history
+        if path.hasPrefix("/sound-clip/"), let db,
+           let id = UUID(uuidString: String(path.dropFirst("/sound-clip/".count))) {
+            return DashboardReply(.storage) {
+                guard let wav = try? db.soundClip(id) else { return Response(404) }
+                var response = Response(200, wav, "audio/wav")
+                response.fields["Accept-Ranges"] = "bytes"
+                return response.ranged(request.headers["range"])
+            }
         }
-        if path.hasPrefix("/bark-photo/") {
-            guard let id = UUID(uuidString: String(path.dropFirst("/bark-photo/".count))),
-                  let jpeg = startController?.barkPhoto(id) else { return Response(404) }
-            return Response(200, jpeg, "image/jpeg")
+        if path.hasPrefix("/bark-photo/"), let db,
+           let id = UUID(uuidString: String(path.dropFirst("/bark-photo/".count))) {
+            return DashboardReply(.storage) {
+                guard let jpeg = try? db.barkPhoto(id) else { return Response(404) }
+                return Response(200, jpeg, "image/jpeg")
+            }
         }
         if path.hasPrefix("/photo/") {
-            guard let visit = monitor.visits.first(where: { "/photo/" + $0.id.uuidString == path }),
-                  visit.visible(at: Date()), monitor.sessions.contains(where: { $0.id == visit.session }) else {
-                return Response(404)
+            guard let id = UUID(uuidString: String(path.dropFirst("/photo/".count))),
+                  let visit = monitor.visits.first(where: { $0.id == id }), visit.visible(at: Date()),
+                  monitor.sessions.contains(where: { $0.id == visit.session }) else { return DashboardReply(404) }
+            let fallback = db == nil ? monitor.dashboardPhoto(id) : nil
+            return DashboardReply(.storage) {
+                guard let jpeg = (try? db?.dashboardPhoto(id)) ?? fallback, !jpeg.isEmpty else { return Response(404) }
+                return Response(200, jpeg, "image/jpeg")
             }
-            guard let jpeg = monitor.dashboardPhoto(visit.id), !jpeg.isEmpty else { return Response(404) }
-            return Response(200, jpeg, "image/jpeg")
         }
-        guard let live = remote.live, live.lease.valid(), monitor.phase == .armed, monitor.fresh else { return Response(410) }
+        if ["/sound-clip/", "/bark-photo/"].contains(where: path.hasPrefix) { return DashboardReply(404) }
+        guard let live = remote.live, live.lease.valid(), monitor.phase == .armed, monitor.fresh else { return DashboardReply(410) }
         let prefix = "/media/" + live.lease.id + "/"
-        guard path.hasPrefix(prefix) else { return Response(404) }
+        guard path.hasPrefix(prefix) else { return DashboardReply(404) }
         let name = String(path.dropFirst(prefix.count))
-        if name == "still.jpg", let image = monitor.image, let time = monitor.lastFrame,
-           let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.65]) {
-            var response = Response(200, jpeg, "image/jpeg")
-            response.fields["X-Captured"] = String(time.timeIntervalSince1970)
-            return response
+        let image = monitor.image, time = monitor.lastFrame
+        return DashboardReply(.live) {
+            if name == "still.jpg", let image, let time,
+               let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.65]) {
+                var response = Response(200, jpeg, "image/jpeg")
+                response.fields["X-Captured"] = String(time.timeIntervalSince1970)
+                return response
+            }
+            return live.media(name, range: request.headers["range"])
         }
-        return live.media(name, range: request.headers["range"])
     }
 }

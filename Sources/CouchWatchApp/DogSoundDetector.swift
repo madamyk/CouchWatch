@@ -39,6 +39,7 @@ enum DogSoundSignal {
 }
 
 protocol DogSoundSource: AnyObject {
+    var authorized: Bool { get }
     var liveAudio: LiveAudioTap { get }
     func setEnabled(barks: Bool, whimpersAndHowls: Bool)
     func start(clips: SoundClipBuffer, _ receive: @escaping (DogSoundSignal) -> Void)
@@ -47,6 +48,7 @@ protocol DogSoundSource: AnyObject {
 
 /// Private to the watch. The optional clip buffer uses the same audio tap as classification.
 final class DogSoundDetector: NSObject, DogSoundSource, SNResultsObserving {
+    var authorized: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
     let liveAudio = LiveAudioTap()
     private let queue = DispatchQueue(label: "CouchWatch.sounds")
     private var engine: AVAudioEngine?

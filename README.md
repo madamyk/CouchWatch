@@ -88,7 +88,7 @@ On the Mac, open **Settings → Monitoring** to adjust detection during a sessio
 
 ### Ending a session
 
-On the Mac or iPhone, **End session** immediately saves the active or paused session to Activity, turns off the camera and microphone and returns to standby. The same happens when the session timer expires. The next session uses the same areas. Choose a new duration or end time each time you start. Ending early clears the **Until…** deadline.
+On the Mac or iPhone, **End session** turns off capture immediately and saves the session to Activity in the background. CouchWatch returns to standby once the save succeeds. The same happens when the session timer expires. The next session uses the same areas. Choose a new duration or end time each time you start. Ending early clears the **Until…** deadline.
 
 If the final save fails, the camera and microphone still turn off. CouchWatch keeps the pending changes in memory. Resolve the storage problem and choose **Retry save** on the Mac. A retry preserves the original stop time and leaves remote start off. If you quit with unsaved changes, CouchWatch lets you retry, cancel quitting or quit without saving.
 
@@ -152,6 +152,10 @@ The app checks the requested hostname, port and Tailscale login. The QR carries 
 
 Detection runs on the Mac. The app keeps live media segments in memory and requires the visible dashboard to renew a 15-second stream lease. If video encoding fails, the dashboard can fall back to stills without live audio. CouchWatch does not save continuous video or audio.
 
+An independent timer requests camera and microphone shutdown at the capture deadline, if capture permission is lost or if the Mac app stops checking in for 10 seconds. A long system sleep can therefore end a watch. Slow storage does not delay a stop request. If scheduled detections or writes fall too far behind, monitoring stops. Check Activity on the Mac before starting again.
+
+The dashboard checks status every two seconds while visible. It loads the session list when it changes and fetches details for the selected session. The Mac limits concurrent history requests and rate-limits reports, media and controls separately. A temporary HTTP 429 means the dashboard should retry later.
+
 Only one copy of CouchWatch can use Activity at a time. If **Activity unavailable** appears, monitoring stays off. Quit any other running copy, resolve any storage error shown on the Mac and select **Retry opening Activity** in the Camera sidebar.
 
 The local history database is `~/Library/Application Support/DogCam/visits.sqlite`. This path is retained for existing installations. Protect access to your Mac account and backups. Entry photos and available clips are accessible to the paired browser. Exit photos are shown only in Mac Activity.
@@ -175,6 +179,8 @@ open CouchWatchDebug.app
 ```
 
 Use Node 20+ for dashboard tests and release automation. Run Swift tests on a Mac with access to the system H.264 and AAC encoders. The optional temporary Keychain test runs with `DOGCAM_TEST_KEYCHAIN=1 scripts/swift test --filter KeychainSmokeTests`.
+
+Run `scripts/swift test --filter WorkloadTests` for accelerated frame traffic, a blocked UI, delayed storage and request bursts. These tests use simulated devices. To measure physical shutdown latency and memory use, profile a long watch on the target Mac with Instruments.
 
 In a debug build choose **Developer → Preview iPhone Dashboard** (⌥⌘P) for a WebView with sample data. In either build choose **Show Logs** (⌥⌘L) for camera, tracking, connection and energy diagnostics. The app retains the last 300 log entries in memory. **Test photo** runs detection locally without starting a watch.
 

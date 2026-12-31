@@ -10,9 +10,12 @@ import CouchWatch
     func prepareToQuit(decide: (String) -> QuitChoice) -> NSApplication.TerminateReply {
         guard let monitor else { return .terminateNow }
         monitor.stop()
+        if monitor.writing { return .terminateLater }
         while monitor.hasPendingSave {
             switch decide(monitor.saveIssue ?? "The session could not be saved.") {
-            case .retry: monitor.retrySessionSave()
+            case .retry:
+                monitor.retrySessionSave()
+                if monitor.writing { return .terminateLater }
             case .cancel: return .terminateCancel
             case .discard: return .terminateNow
             }
@@ -21,6 +24,21 @@ import CouchWatch
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let reply = decideTermination()
+        if reply == .terminateLater {
+            Task {
+                var decision = reply
+                while decision == .terminateLater {
+                    await monitor?.waitForWrites()
+                    decision = decideTermination()
+                }
+                sender.reply(toApplicationShouldTerminate: decision == .terminateNow)
+            }
+        }
+        return reply
+    }
+
+    private func decideTermination() -> NSApplication.TerminateReply {
         prepareToQuit { issue in
             let alert = NSAlert()
             alert.alertStyle = .warning

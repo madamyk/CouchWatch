@@ -60,7 +60,7 @@ function notice(message = '') {
 }
 async function request(path, headers, keepalive = false, body) {
   const options = {cache:'no-store', credentials:'same-origin', signal:AbortSignal.timeout(6000)};
-  if (path === '/status' && dashboardVersion) options.headers = {'X-Dashboard-Version':dashboardVersion};
+  if (path === '/status' && dashboardVersion) options.headers = {'X-Dashboard-Version':dashboardVersion, 'X-History-Mode':'split'};
   if (headers) Object.assign(options, {
     method:'POST', headers:{'X-CSRF':status?.csrf || '', 'X-Watch':status?.watch || '', ...headers}, keepalive, body
   });
@@ -261,7 +261,7 @@ function soundStatus(data) {
     'The microphone is starting on your Mac.');
 }
 const getStatus = () => status;
-const activity = createActivity({$, time, rangeTime, duration, indicatorIcon, notice, getStatus});
+const activity = createActivity({$, time, rangeTime, duration, indicatorIcon, notice, getStatus, request});
 const alerts = createAlerts({$, request, refresh, getStatus});
 const player = createPlayer({
   $, time, request, refresh, getStatus, notice,

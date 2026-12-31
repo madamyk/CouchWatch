@@ -124,14 +124,63 @@ struct Response {
     func stop()
 }
 
-@MainActor final class LoopbackServer: DashboardServer {
-    private let listener: NWListener
-    var port: NWEndpoint.Port? { listener.port }
-    private var connections: [ObjectIdentifier:NWConnection] = [:]
-    private let handle: (Request) -> Response
-    private var stopped = false
+/// A pairing has separate allowances for reports, media and controls.
+/// Unknown URLs share a budget, so a client cannot create unbounded keys.
+struct RequestBudget {
+    private struct Bucket {
+        var credit: Double
+        var last: ContinuousClock.Instant
+    }
+    private var buckets: [String: Bucket] = [:]
 
-    init(port: NWEndpoint.Port = 8080, handle: @escaping (Request) -> Response) throws {
+    mutating func admit(_ request: Request, at now: ContinuousClock.Instant = .now) -> Bool {
+        let path = request.path
+        let key: String, rate: Double
+        if request.method == "POST", ["/disarm", "/pause", "/end", "/return-to-standby",
+                                      "/standby/end", "/standby/new"].contains(path) {
+            key = "stop"; rate = 8
+        } else if request.method == "POST" {
+            key = "control"; rate = 12
+        } else if path == "/status" || path == "/history" || path.hasPrefix("/session/") {
+            key = "reports"; rate = 6
+        } else {
+            key = "media"; rate = 48
+        }
+        let capacity = rate * 2
+        var bucket = buckets[key] ?? Bucket(credit: capacity, last: now)
+        let elapsed = bucket.last.duration(to: now).components
+        bucket.credit = min(capacity, bucket.credit + rate * (Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18))
+        bucket.last = now
+        let permitted = bucket.credit >= 1
+        if permitted { bucket.credit -= 1 }
+        buckets[key] = bucket
+        return permitted
+    }
+}
+
+@MainActor final class LoopbackServer: DashboardServer {
+    typealias Handler = @MainActor (Request) async -> Response
+    private let pool: SocketPool
+    var port: NWEndpoint.Port? { pool.listener.port }
+    init(port: NWEndpoint.Port = 8080, handle: @escaping Handler) throws {
+        pool = try SocketPool(port: port, handle: handle)
+    }
+    func start(_ changed: @escaping (Bool) -> Void) { pool.start(changed) }
+    func stop() { pool.stop() }
+}
+
+/// All socket state, framing, timeouts and response bytes live on this queue.
+/// Only validated, bounded requests cross to the control actor.
+private final class SocketPool: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "CouchWatch.http", qos: .userInitiated)
+    let listener: NWListener
+    private var connections: [ObjectIdentifier:NWConnection] = [:]
+    private var jobs: [ObjectIdentifier:Task<Void, Never>] = [:]
+    private let handle: LoopbackServer.Handler
+    private var stopped = false
+    private var budget = RequestBudget()
+
+    init(port: NWEndpoint.Port, handle: @escaping LoopbackServer.Handler) throws {
         self.handle = handle
         let config = NWParameters.tcp
         config.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
@@ -140,44 +189,43 @@ struct Response {
 
     func start(_ changed: @escaping (Bool) -> Void) {
         listener.stateUpdateHandler = { [weak self] state in
-            MainActor.assumeIsolated {
-                guard let self, !self.stopped else { return }
-                switch state {
-                case .ready: changed(true)
-                case .failed, .waiting: self.stop(); changed(false)
-                default: break
-                }
+            guard let self, !self.stopped else { return }
+            switch state {
+            case .ready: DispatchQueue.main.async { changed(true) }
+            case .failed, .waiting:
+                self.shutdown()
+                DispatchQueue.main.async { changed(false) }
+            default: break
             }
         }
         listener.newConnectionHandler = { [weak self] client in
-            MainActor.assumeIsolated {
-                guard let self, !self.stopped, self.connections.count < 24,
-                      case .hostPort(.ipv4(let ip), _) = client.endpoint, ip.rawValue == IPv4Address.loopback.rawValue else {
-                    client.cancel()
-                    return
-                }
-                let id = ObjectIdentifier(client)
-                self.connections[id] = client
-                client.start(queue: .main)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self, weak client] in
-                    guard let client else { return }
-                    self?.close(client)
-                }
-                self.receive(client, Data(), head: nil)
+            guard let self, !self.stopped, self.connections.count < 24,
+                  case .hostPort(.ipv4(let ip), _) = client.endpoint, ip.rawValue == IPv4Address.loopback.rawValue else {
+                client.cancel()
+                return
             }
+            self.connections[ObjectIdentifier(client)] = client
+            client.start(queue: self.queue)
+            self.queue.asyncAfter(deadline: .now() + 8) { [weak self, weak client] in
+                if let client { self?.close(client) }
+            }
+            self.receive(client, Data(), head: nil)
         }
-        listener.start(queue: .main)
+        listener.start(queue: queue)
     }
 
-    func stop() {
+    func stop() { queue.async { self.shutdown() } }
+
+    private func shutdown() {
         stopped = true
         listener.cancel()
-        for client in connections.values { client.cancel() }
-        connections.removeAll()
+        for client in connections.values { close(client) }
     }
 
     private func close(_ client: NWConnection) {
-        connections.removeValue(forKey: ObjectIdentifier(client))
+        let id = ObjectIdentifier(client)
+        connections[id] = nil
+        jobs.removeValue(forKey: id)?.cancel()
         client.cancel()
     }
 
@@ -187,23 +235,21 @@ struct Response {
         let minimum = head == nil ? 1 : min(remaining, 32768)
         client.receive(minimumIncompleteLength: minimum, maximumLength: remaining) {
             [weak self] chunk, _, complete, error in
-            MainActor.assumeIsolated {
-                guard let self, self.connections[ObjectIdentifier(client)] != nil else { return }
-                guard error == nil, let chunk, !chunk.isEmpty else { self.close(client); return }
-                let data = buffer + chunk
-                if let head {
-                    self.readBody(client, head, data, complete)
-                } else if let end = data.range(of: Data("\r\n\r\n".utf8))?.upperBound {
-                    guard let header = Request.Head(data.prefix(upTo: end)) else {
-                        self.reply(client, nil)
-                        return
-                    }
-                    self.readBody(client, header, Data(data[end...]), complete)
-                } else if !complete && data.count < 16384 {
-                    self.receive(client, data, head: nil)
-                } else {
+            guard let self, self.connections[ObjectIdentifier(client)] != nil else { return }
+            guard error == nil, let chunk, !chunk.isEmpty else { self.close(client); return }
+            let data = buffer + chunk
+            if let head {
+                self.readBody(client, head, data, complete)
+            } else if let end = data.range(of: Data("\r\n\r\n".utf8))?.upperBound {
+                guard let header = Request.Head(data.prefix(upTo: end)) else {
                     self.reply(client, nil)
+                    return
                 }
+                self.readBody(client, header, Data(data[end...]), complete)
+            } else if !complete && data.count < 16384 {
+                self.receive(client, data, head: nil)
+            } else {
+                self.reply(client, nil)
             }
         }
     }
@@ -217,9 +263,26 @@ struct Response {
     }
 
     private func reply(_ client: NWConnection, _ request: Request?) {
-        let response = request.map(handle) ?? Response(400)
-        client.send(content: response.bytes(head: request?.method == "HEAD"), completion: .contentProcessed {
-            [weak self] _ in MainActor.assumeIsolated { self?.close(client) }
+        guard let request else { send(client, Response(400)); return }
+        guard budget.admit(request), request.method == "POST" || jobs.count < 20 else {
+            send(client, Response(429))
+            return
+        }
+        let id = ObjectIdentifier(client)
+        jobs[id] = Task { @MainActor [weak self, handle, queue] in
+            guard !Task.isCancelled else { return }
+            let response = await handle(request)
+            guard !Task.isCancelled else { return }
+            queue.async { [weak self] in
+                guard let self, self.connections[id] === client else { return }
+                self.send(client, response, head: request.method == "HEAD")
+            }
+        }
+    }
+
+    private func send(_ client: NWConnection, _ response: Response, head: Bool = false) {
+        client.send(content: response.bytes(head: head), completion: .contentProcessed {
+            [weak self] _ in self?.close(client)
         })
     }
 }

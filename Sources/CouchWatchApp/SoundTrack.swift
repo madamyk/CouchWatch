@@ -93,8 +93,10 @@ struct SoundBadge: View {
     @Published private(set) var playing: UUID?
     @Published var failed = false
     private var audio: AVAudioPlayer?
+    private var loading: Task<Void, Never>?
 
     func stop() {
+        loading?.cancel()
         audio?.stop()
         audio = nil
         playing = nil
@@ -104,12 +106,15 @@ struct SoundBadge: View {
         let wasPlaying = playing == id
         stop()
         guard !wasPlaying else { return }
-        guard let data = monitor.soundClip(id, includeArchived: true),
-              let player = try? AVAudioPlayer(data: data) else { failed = true; return }
-        player.delegate = self
-        guard player.play() else { failed = true; return }
-        audio = player
-        playing = id
+        loading = Task { [weak self, db = monitor.history] in
+            let data = try? await monitor.worker.read { try db?.soundClip(id, includeArchived: true) }
+            guard let self, !Task.isCancelled else { return }
+            guard let data, let player = try? AVAudioPlayer(data: data) else { self.failed = true; return }
+            player.delegate = self
+            guard player.play() else { self.failed = true; return }
+            self.audio = player
+            self.playing = id
+        }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -210,8 +215,11 @@ struct BarkImage: View {
         }
         .aspectRatio(16/9, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .onChange(of: photo.id, initial: true) { _, id in
-            cached = monitor.barkPhoto(id, includeArchived: true).flatMap { NSImage(data: $0) }.map { (id, $0) }
+        .task(id: photo.id) {
+            let id = photo.id
+            let data = try? await monitor.worker.read { [db = monitor.history] in try db?.barkPhoto(id, includeArchived: true) }
+            guard !Task.isCancelled else { return }
+            cached = data.flatMap { NSImage(data: $0) }.map { (id, $0) }
         }
     }
 }

@@ -23,6 +23,7 @@ const document = {
   addEventListener(name, callback) { events[name] = callback; }
 };
 let paired = false, offline = false, rejectSave = false;
+let delayDetail;
 const state = {
   dashboardVersion:'active', interval: 5, canTrack: true, icon: '/apple-touch-icon.png?v=FD90BC', accent: '#FD90BC', title:'CouchWatch', sessions:[], watch: 'first', csrf: 'test-token', live: '', visits: [], fresh: true,
   now: 10000, until: 13600, last: 9999, observation: 'On couch', canExtend: true
@@ -43,7 +44,23 @@ async function fetch(path, options) {
   }
   if (path === '/status') {
     assert.equal(options.headers['X-Dashboard-Version'], 'active');
+    assert.equal(options.headers['X-History-Mode'], 'split');
+    if (state.historyRevision) {
+      const {sessions, visits, ...summary} = state;
+      return Response.json(summary);
+    }
     return Response.json(state);
+  }
+  if (path === '/history') {
+    return Response.json({revision:state.historyRevision,
+      sessions:state.sessions.map(({id,start,end,active}) => ({id,start,end,active}))});
+  }
+  if (path.startsWith('/session/')) {
+    const id = path.slice('/session/'.length);
+    const response = Response.json({revision:state.historyRevision,
+      sessions:state.sessions.filter(s => s.id === id), visits:state.visits.filter(v => v.session === id)});
+    if (delayDetail) await delayDetail;
+    return response;
   }
   if (path.startsWith('/push/')) {
     assert.equal(options.headers['X-Push-Key'],state.pushKey);
@@ -701,6 +718,42 @@ assert.match($('through').textContent, /^\d\d:\d\d$/);
 state.sessions = priorSessions;
 await events.pageshow();
 console.log('Visit graph, tap preview and expiry passed.');
+
+state.historyRevision = 'first';
+state.sessions = [{id:'today',start:9000,end:9999,areas:[],active:true},
+                  {id:'earlier',start:8000,end:8555,areas:[],active:false}];
+async function pollAndRender() {
+  await intervals.get(2000)();
+  await setImmediate();
+}
+const firstSplit = calls.length;
+await pollAndRender();
+await pollAndRender();
+assert.deepEqual(calls.slice(firstSplit), ['/status','/history','/session/today','/status','/session/today']);
+$('sessions').value = 'earlier';
+await $('sessions').onchange();
+assert.equal(calls.at(-1), '/session/earlier');
+const completed = calls.length;
+for (let i = 0; i < 50; i++) await pollAndRender();
+assert.deepEqual(calls.slice(completed), Array(50).fill('/status'));
+let resumeRead;
+delayDetail = new Promise(resolve => { resumeRead = resolve; });
+$('sessions').value = '';
+const stale = $('sessions').onchange();
+await setImmediate();
+assert.equal(calls.at(-1), '/session/today');
+state.sessions = [];
+state.historyRevision = 'archived';
+await pollAndRender();
+assert.equal($('sessions').hidden, true);
+assert.equal($('timeline').hidden, true);
+resumeRead();
+await stale;
+assert.equal($('timeline').hidden, true);
+assert.equal($('sessions').hidden, true);
+delayDetail = undefined;
+delete state.historyRevision;
+console.log('Incremental history, selection, repeated polls and late archive responses passed.');
 
 paired = false;
 await events.pageshow();

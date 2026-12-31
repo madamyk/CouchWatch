@@ -73,6 +73,9 @@ final class LiveCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate 
 
     var audioDisabled: Bool { state.withLock { disabled } }
     var hasSound: Bool { state.withLock { micActive && !disabled } }
+    var microphoneAuthorized: Bool {
+        source != .microphone || !hasSound || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
     var fallback: Bool { state.withLock { videoFailed } }
 
     func start() {

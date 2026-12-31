@@ -15,6 +15,7 @@ import CouchWatch
     private let sessionID: UUID
     private let startedAt: Date
     private let history: History
+    private let worker: HistoryWorker
     private let publish: (Change) -> Void
     private var source: DogSoundSource?
     private var listening = false
@@ -31,10 +32,11 @@ import CouchWatch
         }
     }
 
-    init(session: WatchSession, history: History, publish: @escaping (Change) -> Void) {
+    init(session: WatchSession, history: History, worker: HistoryWorker, publish: @escaping (Change) -> Void) {
         sessionID = session.id
         startedAt = session.start
         self.history = history
+        self.worker = worker
         self.publish = publish
     }
 
@@ -85,18 +87,22 @@ import CouchWatch
             capturePhoto(for: start, at: time)
         case let .episode(sound, score, midpoint):
             guard sound.kind == .bark ? barks : whimpersAndHowls, sound.time >= startedAt else { return }
-            do {
+            worker.submit({ [history, sessionID] in
                 try history.recordSound(sound, session: sessionID)
-                publish(.episode(sound))
-                if saveClips { pendingClips[sound.time] = midpoint }
-                if sound.kind == .bark {
-                    pendingBark = sound.time
-                    capturePhoto(for: sound.time, at: sound.time)
+            }) { [weak self] result in
+                guard let self, self.source != nil else { return }
+                switch result {
+                case .success: self.publish(.episode(sound))
+                case .failure: self.publish(.failed("Couldn’t save sound events. Check available storage."))
                 }
-                diagnostic(.tracking, "\(sound.kind.title) detected · \(Int(score * 100))%")
-            } catch {
-                publish(.failed("Couldn’t save sound events. Check available storage."))
             }
+            guard source != nil else { return }
+            if saveClips { pendingClips[sound.time] = midpoint }
+            if sound.kind == .bark {
+                pendingBark = sound.time
+                capturePhoto(for: sound.time, at: sound.time)
+            }
+            diagnostic(.tracking, "\(sound.kind.title) detected · \(Int(score * 100))%")
         }
     }
 
@@ -116,8 +122,9 @@ import CouchWatch
             self.capture.finish()
             guard let jpeg, self.listening, self.barks else { return }
             do {
-                guard let photo = try self.history.saveBarkPhoto(session: self.sessionID, episode: start,
-                                                                captured: frame.time, jpeg: jpeg) else { return }
+                guard let photo = try await self.worker.read({ [history = self.history, id = self.sessionID] in
+                    try history.saveBarkPhoto(session: id, episode: start, captured: frame.time, jpeg: jpeg)
+                }), self.source != nil else { return }
                 if self.pendingBark == start { self.pendingBark = nil }
                 self.publish(.photo(start, photo))
                 diagnostic(.tracking, "Barking · Saved dog photo")
@@ -133,15 +140,15 @@ import CouchWatch
         let stale = Date().addingTimeInterval(-7)
         for (time, midpoint) in pendingClips where stopping || through >= midpoint + 4 || time < stale {
             pendingClips[time] = nil
-            do {
-                guard let wav = clips.clip(midpoint: midpoint),
-                      let id = try history.saveSoundClip(session: sessionID, episode: time, wav: wav) else {
-                    diagnostic(.tracking, "Sound clip unavailable")
-                    continue
-                }
-                publish(.clip(time, id))
-            } catch {
-                diagnostic(.tracking, "Couldn’t save sound clip")
+            guard let wav = clips.clip(midpoint: midpoint) else {
+                diagnostic(.tracking, "Sound clip unavailable")
+                continue
+            }
+            worker.submit({ [history, sessionID] in
+                try history.saveSoundClip(session: sessionID, episode: time, wav: wav)
+            }) { [weak self] result in
+                if let id = try? result.get() { self?.publish(.clip(time, id)) }
+                else { diagnostic(.tracking, "Couldn’t save sound clip") }
             }
         }
     }
