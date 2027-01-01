@@ -138,7 +138,7 @@ final class VisitPresenceTests: XCTestCase {
     func testSecondDogPreventsLearningAnOccupiedCouchAsEmpty() throws {
         let otherEnd = box.offsetBy(dx: 0.23, dy: 0)
         let pair = DogDetection.evaluate([away, otherEnd].map { rect in
-            .init(isDog: true, label: rect == away ? 0.99 : 0.8, confidence: 1,
+            .init(animal: .dog, label: rect == away ? 0.99 : 0.8, confidence: 1,
                   bounds: CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height))
         })
         func frame(_ image: CGImage, _ result: DogDetection) -> Frame {

@@ -25,6 +25,7 @@ import CouchWatch
     private var pendingBark: Date?
     private let clips = SoundClipBuffer()
     private var pendingClips: [Date:TimeInterval] = [:]
+    var petFilter = PetFilter()
     var saveClips = false {
         didSet {
             if !saveClips { pendingClips.removeAll() }
@@ -115,7 +116,7 @@ import CouchWatch
     private func capturePhoto(for start: Date, at midpoint: Date) {
         guard pendingBark == start, barks, let frame = capture.begin(at: midpoint) else { return }
         let captureID = capture.id
-        let worker = Task.detached(priority: .utility) { BarkCapture.jpeg(frame) }
+        let worker = Task.detached(priority: .utility) { [petFilter] in BarkCapture.jpeg(frame, petFilter: petFilter) }
         Task { [weak self] in
             let jpeg = await worker.value
             guard let self, self.capture.id == captureID else { return }

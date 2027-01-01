@@ -35,6 +35,7 @@ struct VisitObservation {
         let area: WatchArea
         let date: Date
         let checks: Int
+        let animalName: String?
         let dogScore: Float?
         var pending: Bool
         var progress: String { "\(checks)/\(Tracker.entryChecksRequired)" }
@@ -79,7 +80,7 @@ struct VisitObservation {
         var progress = ""
         if let pending = tracker?.pendingEntry {
             sighting = Sighting(area: pending.area, date: date, checks: pending.checks,
-                                dogScore: dogScore, pending: true)
+                                animalName: result.animalName, dogScore: dogScore, pending: true)
             progress = "Confirming visit \(pending.checks)/\(Tracker.entryChecksRequired) · "
         } else if let open = tracker?.current, open.area.id == area?.id || open.id != previousVisit {
             sighting = nil

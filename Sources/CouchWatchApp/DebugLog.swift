@@ -44,6 +44,7 @@ enum LogCategory: String, CaseIterable {
 }
 
 struct DebugLogView: View {
+    let petFilter: PetFilter
     @ObservedObject var log = DebugLog.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dogPalette) private var palette
@@ -102,7 +103,7 @@ struct DebugLogView: View {
             testing = true
             filter = .tracking
             Task { @MainActor in
-                let summary = await Task.detached(priority: .userInitiated) { DogDetector.testPhoto(url) }.value
+                let summary = await Task.detached(priority: .userInitiated) { DogDetector.testPhoto(url, filter: petFilter) }.value
                 log.append(.tracking, "Photo test · " + summary)
                 testing = false
             }

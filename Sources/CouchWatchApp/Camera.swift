@@ -75,14 +75,14 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
     private func configureTracking(_ schedule: DetectionSchedule) {
         queue.async {
             self.detection = schedule
-            self.detector = schedule.id == nil ? nil : DogDetector()
+            self.detector = schedule.id == nil ? nil : DogDetector(filter: schedule.petFilter)
             self.follower = DogFollower()
         }
     }
 
     func restartChecks() {
         queue.async {
-            self.detection = DetectionSchedule(id: self.detection.id)
+            self.detection = DetectionSchedule(id: self.detection.id, petFilter: self.detection.petFilter)
             self.follower = DogFollower()
         }
     }

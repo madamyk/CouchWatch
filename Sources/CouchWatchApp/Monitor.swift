@@ -33,6 +33,7 @@ import CouchWatch
     @Published private(set) var latest = VisitObservation()
     var dog: CGRect? { latest.detection?.box }
     var areaMatch: WatchArea.Location { WatchArea.location(dog, in: areas) }
+    var animalName: String? { latest.detection?.animalName }
     var dogScore: Float? { latest.dogScore }
     @Published private var detectionID: UUID?
     @Published var alerts: AlertPreferences {
@@ -149,6 +150,7 @@ import CouchWatch
             guard let self, self.session?.id == id else { return }
             self.receiveAudio(change, sessionID: id)
         }
+        recording.petFilter = petFilter
         audio = recording
         let source = makeDogSoundSource()
         recording.start(source, barks: detectBarks, whimpersAndHowls: detectWhimpersAndHowls,
@@ -208,8 +210,28 @@ import CouchWatch
     @Published var saveExitPhotos: Bool {
         didSet { defaults.set(saveExitPhotos, forKey: "saveExitPhotos") }
     }
+    var anyAnimal: Bool {
+        get { petFilter.anyAnimal }
+        set { petFilter.anyAnimal = newValue }
+    }
+    @Published var petFilter: PetFilter {
+        didSet {
+            guard petFilter != oldValue else { return }
+            defaults.set(anyAnimal, forKey: "anyAnimal")
+            defaults.set(petFilter.minimumPercent, forKey: "petConfidencePercent")
+            diagnostic(.tracking, "Pet filter · " + petFilter.summary)
+            audio?.petFilter = petFilter
+            audio?.resetFrames()
+            guard trackingEnabled else { return }
+            // Discard in-flight checks and visual matches from the previous filter.
+            detectionID = UUID()
+            presence = VisitPresence()
+            latest = VisitObservation(assessment: .watching)
+            if phase != .idle && hasAccess { camera.setTracking(schedule) }
+        }
+    }
     private var schedule: DetectionSchedule {
-        DetectionSchedule(id: detectionID)
+        DetectionSchedule(id: detectionID, petFilter: petFilter)
     }
     private let defaults: UserDefaults
     private let layouts: AreaLayoutStore
@@ -439,6 +461,9 @@ import CouchWatch
         alerts = defaults.data(forKey: "alertPreferences").flatMap {
             try? JSONDecoder().decode(AlertPreferences.self, from: $0)
         } ?? AlertPreferences()
+        let percent = defaults.object(forKey: "petConfidencePercent") as? Int ?? PetFilter.defaultPercent
+        petFilter = PetFilter(anyAnimal: defaults.bool(forKey: "anyAnimal"),
+                              minimumPercent: (0...100).contains(percent) ? percent : PetFilter.defaultPercent)
         dogName = defaults.string(forKey: "dogName") ?? ""
         detectionID = (defaults.object(forKey: "trackCouchVisits") as? Bool ?? true) ? UUID() : nil
         if let layout = layouts.lastLayout() {
@@ -748,7 +773,7 @@ import CouchWatch
         lastUpdate = .now
         if key == nil {
             diagnostic(.camera, "First frame received · \(frame.image.width)×\(frame.image.height)")
-            diagnostic(.tracking, trackingEnabled ? "Automatic checks" : "Tracking off")
+            diagnostic(.tracking, trackingEnabled ? "Automatic checks · \(petFilter.summary)" : "Tracking off")
             let name = "seat.\(frame.cameraID).\(frame.image.width)x\(frame.image.height)"
             key = name
             if let grant = standby {

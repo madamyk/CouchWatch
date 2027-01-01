@@ -18,7 +18,7 @@ import CouchWatch
                 #if DEBUG
                 .sheet(isPresented: $previewPhone) { PhonePreview() }
                 #endif
-                .sheet(isPresented: $monitor.showingLogs) { DebugLogView() }
+                .sheet(isPresented: $monitor.showingLogs) { DebugLogView(petFilter: monitor.petFilter) }
                 .modifier(CameraWindowStyle())
                 .task(id: monitor.canTrack) {
                     if monitor.canTrack { await monitor.remote.resumeIfRequested() }

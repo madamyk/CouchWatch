@@ -6,6 +6,7 @@ import CouchWatch
 struct DetectionSchedule {
     typealias Instant = ContinuousClock.Instant
     let id: UUID?
+    let petFilter: PetFilter
     private var last: Instant?
     private var quietSince: Instant?
     private var mayRest = false
@@ -13,7 +14,10 @@ struct DetectionSchedule {
     // Also the minimum tolerance used for capture jitter by the visit tracker.
     private(set) var interval: DetectionInterval = .two
 
-    init(id: UUID?) { self.id = id }
+    init(id: UUID?, petFilter: PetFilter = PetFilter()) {
+        self.id = id
+        self.petFilter = petFilter
+    }
 
     mutating func take(at now: Instant) -> UUID? {
         guard let id else { return nil }

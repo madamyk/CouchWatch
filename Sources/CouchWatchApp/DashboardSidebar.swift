@@ -114,7 +114,7 @@ struct DashboardPanel<Controls: View>: View {
                 Text(monitor.observation).font(.headline).lineLimit(2).help(monitor.observation)
                 Group {
                     if let check = monitor.lastDetection {
-                        Text("Last dog check  \(check.warsaw)")
+                        Text("Last \(monitor.anyAnimal ? "pet" : "dog") check  \(check.warsaw)")
                         if monitor.latest.interval.rawValue >= 10 {
                             Text("Still · Checks every \(monitor.latest.interval.rawValue)s")
                         }
@@ -217,11 +217,11 @@ struct DashboardPanel<Controls: View>: View {
                     .overlay(Circle().strokeBorder(.primary.opacity(0.18)))
                 Text(sighting.area.name).fontWeight(.semibold).lineLimit(1)
                 if let score = sighting.dogScore {
-                    Text("Dog \(score.formatted(.percent.precision(.fractionLength(1))))")
+                    Text("\(sighting.animalName ?? "Pet") \(score.formatted(.percent.precision(.fractionLength(1))))")
                         .font(.caption.weight(.medium).monospacedDigit()).fixedSize()
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(color.opacity(0.15), in: Capsule())
-                        .help("Vision’s dog label score for this sighting")
+                        .help("Vision’s animal label score for this sighting")
                 }
                 Spacer()
                 Text(sighting.date.preciseTime).font(.callout).monospacedDigit().foregroundStyle(.secondary)

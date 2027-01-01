@@ -480,6 +480,13 @@ struct DetectionSettings: View {
             Text("Detection").font(.headline)
             SettingsGroup {
                 VisitTrackingSettings(monitor: monitor)
+                if mode == .settings {
+                    Divider()
+                    SettingsToggle(title: "Count any animal as my pet", symbol: "cat", isOn: $monitor.anyAnimal)
+                        .help("Other pets that meet the confidence threshold can trigger visits and alerts.")
+                    Divider()
+                    PetConfidenceSetting(percent: $monitor.petFilter.minimumPercent)
+                }
                 Divider().padding(.leading, mode == .settings ? 0 : 28)
                 SoundDetectionRows(monitor: monitor, paired: mode == .settings)
             }
@@ -490,6 +497,38 @@ struct DetectionSettings: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+}
+
+private struct PetConfidenceSetting: View {
+    @Binding var percent: Int
+    @State private var draft: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Minimum pet confidence").fontWeight(.medium)
+                Spacer()
+                Text("\(draft ?? percent)%").monospacedDigit()
+            }
+            HStack {
+                // Commit once per drag so the camera keeps following during adjustment.
+                Slider(value: Binding(get: { Double(draft ?? percent) }, set: { draft = Int($0.rounded()) }),
+                       in: 0...100) { editing in
+                    if !editing, let value = draft {
+                        percent = value
+                        draft = nil
+                    }
+                }
+                .accessibilityLabel("Minimum pet confidence")
+                .accessibilityValue("\(draft ?? percent)%")
+                Button("Reset to \(PetFilter.defaultPercent)%") { percent = PetFilter.defaultPercent }
+                    .controlSize(.small)
+                    .disabled(percent == PetFilter.defaultPercent)
+            }
+            Text("Lower values can catch more sightings and increase false alerts.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 struct SoundDetectionRows: View {

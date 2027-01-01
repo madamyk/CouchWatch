@@ -20,7 +20,7 @@ final class SimulatedCamera: CameraSource {
         self.receive = receive
     }
     func setTracking(_ schedule: DetectionSchedule) { self.schedule = schedule }
-    func restartChecks() { schedule = DetectionSchedule(id: id) }
+    func restartChecks() { schedule = DetectionSchedule(id: id, petFilter: schedule.petFilter) }
     func stream(to view: LiveCapture?) {}
     private(set) var followed: CGRect?
     func follow(_ frame: Frame?, confirmed: Bool) {
@@ -188,21 +188,69 @@ final class TrackingTests: XCTestCase {
         }
     }
 
+    @MainActor func testChangingAnimalFilterRefreshesCameraAndPersists() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        defer { monitor.stop() }
+        try await camera.preparePreview(monitor)
+        let original = try XCTUnwrap(camera.id)
+        XCTAssertFalse(camera.schedule.petFilter.anyAnimal)
+        monitor.anyAnimal = true
+        XCTAssertTrue(defaults.bool(forKey: "anyAnimal"))
+        XCTAssertTrue(camera.schedule.petFilter.anyAnimal)
+        XCTAssertNotEqual(camera.id, original)
+        await camera.send(try XCTUnwrap(monitor.image), detection: original)
+        XCTAssertNil(monitor.dog)
+        let beforeChange = try XCTUnwrap(camera.id)
+        XCTAssertEqual(camera.schedule.petFilter.minimumPercent, 55)
+        monitor.petFilter.minimumPercent = 42
+        XCTAssertNotEqual(camera.id, beforeChange)
+        camera.restartChecks()
+        XCTAssertEqual(camera.schedule.petFilter, PetFilter(anyAnimal: true, minimumPercent: 42))
+        let restored = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: SimulatedCamera())
+        XCTAssertEqual(restored.petFilter, camera.schedule.petFilter)
+        monitor.anyAnimal = false
+        XCTAssertEqual(camera.schedule.petFilter.minimumPercent, 42)
+        XCTAssertFalse(camera.schedule.petFilter.anyAnimal)
+    }
+
+    func testPetConfidenceUsesLabelAndIncludesExactThreshold() {
+        let dog = DogDetection.Candidate(animal: .dog, label: 0.42, confidence: 0.2, bounds: .zero)
+        let cat = DogDetection.Candidate(animal: .cat, label: 0.42, confidence: 1, bounds: .zero)
+        let lower = PetFilter(minimumPercent: 42)
+        XCTAssertNil(DogDetection.evaluate([dog]).box)
+        XCTAssertNotNil(DogDetection.evaluate([dog], filter: lower).box)
+        XCTAssertNil(DogDetection.evaluate([cat], filter: lower).box)
+        XCTAssertNotNil(DogDetection.evaluate([cat], filter: PetFilter(anyAnimal: true, minimumPercent: 42)).box)
+        let miss = DogDetection.evaluate([dog], filter: PetFilter(minimumPercent: 43))
+        XCTAssertTrue(miss.needsCloseUp)
+        XCTAssertTrue(miss.summary.contains("Below 43%"))
+        XCTAssertNil(DogDetection.evaluate([], filter: PetFilter(minimumPercent: 0)).box)
+    }
+
     func testDetectionExplainsMissesAndRanksAcceptedDogs() throws {
         let bounds = CGRect(x: 0.1, y: 0.3, width: 0.2, height: 0.5)
-        let cat = DogDetection.Candidate(isDog: false, label: 1, confidence: 1, bounds: bounds)
-        let weak = DogDetection.Candidate(isDog: true, label: 0.54, confidence: 1, bounds: bounds)
-        let borderline = DogDetection.Candidate(isDog: true, label: 0.55, confidence: 0.95, bounds: .zero)
-        let strongest = DogDetection.Candidate(isDog: true, label: 0.96, confidence: 0.8, bounds: bounds)
+        let cat = DogDetection.Candidate(animal: .cat, label: 1, confidence: 1, bounds: bounds)
+        let weak = DogDetection.Candidate(animal: .dog, label: 0.54, confidence: 1, bounds: bounds)
+        let borderline = DogDetection.Candidate(animal: .dog, label: 0.55, confidence: 0.95, bounds: .zero)
+        let strongest = DogDetection.Candidate(animal: .dog, label: 0.96, confidence: 0.8, bounds: bounds)
         XCTAssertEqual(DogDetection.evaluate([]).summary, "No animals returned")
         XCTAssertEqual(DogDetection.evaluate([cat]).summary, "Other animal only")
+        let pets = DogDetection.evaluate([strongest, cat], filter: PetFilter(anyAnimal: true))
+        XCTAssertEqual(pets.dogs.count, 2)
+        XCTAssertTrue(pets.summary.contains("cat label 100.0%"))
+        let weakCat = DogDetection.Candidate(animal: .cat, label: 0.54, confidence: 1, bounds: bounds)
+        XCTAssertTrue(DogDetection.evaluate([weakCat], filter: PetFilter(anyAnimal: true)).needsCloseUp)
         let rejected = DogDetection.evaluate([weak, cat])
         XCTAssertNil(rejected.box)
         XCTAssertTrue(rejected.summary.contains("Below 55%"))
         XCTAssertFalse(rejected.failed)
         XCTAssertTrue(rejected.needsCloseUp)
         XCTAssertFalse(DogDetection.evaluate([cat]).needsCloseUp)
-        let tiny = DogDetection.Candidate(isDog: true, label: 0.616, confidence: 0.616,
+        let tiny = DogDetection.Candidate(animal: .dog, label: 0.616, confidence: 0.616,
             bounds: CGRect(x: 0.3, y: 0.35, width: 0.025, height: 0.04))
         let accepted = DogDetection.evaluate([tiny])
         XCTAssertEqual(accepted.box?.size, tiny.bounds.size)
@@ -223,9 +271,9 @@ final class TrackingTests: XCTestCase {
         let empty = DogDetection.evaluate([])
         var checks = 0
         let live = try image(1280, 720)
-        let weak = DogDetection.evaluate([.init(isDog: true, label: 0.52, confidence: 0.52, bounds: .zero)])
+        let weak = DogDetection.evaluate([.init(animal: .dog, label: 0.52, confidence: 0.52, bounds: .zero)])
         let retry = DogDetector.searchCrops(live, after: weak) { _ in
-            DogDetection.evaluate([.init(isDog: true, label: 0.71, confidence: 0.71,
+            DogDetection.evaluate([.init(animal: .dog, label: 0.71, confidence: 0.71,
                 bounds: CGRect(x: 0.35, y: 0.35, width: 0.26, height: 0.2))])
         }
         XCTAssertEqual(retry.dogScore, 0.71)

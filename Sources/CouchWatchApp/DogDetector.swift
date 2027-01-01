@@ -3,9 +3,20 @@ import Vision
 import ImageIO
 import CouchWatch
 
+struct PetFilter: Equatable, Sendable {
+    static let defaultPercent = 55
+    var anyAnimal = false
+    var minimumPercent = defaultPercent
+
+    var summary: String {
+        "\(anyAnimal ? "Any animal" : "Dogs only") · minimum \(minimumPercent)%"
+    }
+}
+
 struct DogDetection {
     struct Hit {
         let box: CGRect
+        let animalName: String?
         let label: Float?
         let summary: String
     }
@@ -13,50 +24,51 @@ struct DogDetection {
     // One camera check can contain several dogs, but only one drives the visit.
     fileprivate(set) var dogs: [Hit]
     var box: CGRect? { dogs.first?.box }
+    var animalName: String? { dogs.first?.animalName }
     var dogScore: Float? { dogs.first?.label ?? rejectedScore }
     let failed: Bool
     let noAnimals: Bool
     private let rejectedScore: Float?
     fileprivate var detail: String
+    fileprivate var anyAnimal = false
     fileprivate var prefix = ""
     fileprivate var suffix = ""
     var summary: String {
-        let count = dogs.count > 1 ? "\(dogs.count) dog detections · " : ""
+        let count = dogs.count > 1 ? "\(dogs.count) \(anyAnimal ? "animal" : "dog") detections · " : ""
         return prefix + count + (dogs.first?.summary ?? detail) + suffix
     }
 
-    static let minimumDogScore: Float = 0.55
     var needsCloseUp: Bool { !failed && box == nil && (noAnimals || dogScore != nil) }
 
     struct Candidate {
-        let isDog: Bool
+        let animal: VNAnimalIdentifier
         let label: Float
         let confidence: Float
         let bounds: CGRect
         var score: Float { label * confidence }
         var summary: String {
-            var text = String(format: "dog label %.1f%%", label * 100)
+            var text = String(format: "\(animal.rawValue.lowercased()) label %.1f%%", label * 100)
             if label != confidence { text += String(format: " · object %.1f%%", confidence * 100) }
             return text
         }
     }
 
-    static func evaluate(_ animals: [Candidate]) -> Self {
-        let dogs = animals.filter(\.isDog)
-        let accepted = dogs.filter { $0.label >= minimumDogScore }.sorted { $0.score > $1.score }
+    static func evaluate(_ animals: [Candidate], filter: PetFilter = PetFilter()) -> Self {
+        let dogs = animals.filter { filter.anyAnimal || $0.animal == .dog }
+        let accepted = dogs.filter { $0.label >= Float(filter.minimumPercent) / 100 }.sorted { $0.score > $1.score }
         if !accepted.isEmpty {
             let hits = accepted.map { dog in
                 let rect = dog.bounds
                 let box = CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height)
-                return Hit(box: box, label: dog.label, summary: dog.summary)
+                return Hit(box: box, animalName: dog.animal.rawValue.capitalized, label: dog.label, summary: dog.summary)
             }
-            return Self(dogs: hits, failed: false, noAnimals: false, rejectedScore: nil, detail: "")
+            return Self(dogs: hits, failed: false, noAnimals: false, rejectedScore: nil, detail: "", anyAnimal: filter.anyAnimal)
         }
         guard let best = dogs.max(by: { $0.label < $1.label }) else {
             return Self(box: nil, summary: animals.isEmpty ? "No animals returned" : "Other animal only",
                         noAnimals: animals.isEmpty)
         }
-        return Self(box: nil, summary: "Below \(Int((minimumDogScore * 100).rounded()))% · " + best.summary,
+        return Self(box: nil, summary: "Below \(filter.minimumPercent)% · " + best.summary,
                     dogScore: best.label)
     }
 
@@ -89,7 +101,7 @@ struct DogDetection {
 
 extension DogDetection {
     init(box: CGRect?, summary: String, failed: Bool = false, noAnimals: Bool = false, dogScore: Float? = nil) {
-        let hits = box.map { [Hit(box: $0, label: dogScore, summary: summary)] } ?? []
+        let hits = box.map { [Hit(box: $0, animalName: nil, label: dogScore, summary: summary)] } ?? []
         self.init(dogs: hits, failed: failed, noAnimals: noAnimals, rejectedScore: box == nil ? dogScore : nil,
                   detail: summary)
     }
@@ -97,6 +109,10 @@ extension DogDetection {
 
 // Confined to the capture queue. Photo tests use a separate instance.
 final class DogDetector {
+    private let filter: PetFilter
+
+    init(filter: PetFilter = PetFilter()) { self.filter = filter }
+
     private var request = VNRecognizeAnimalsRequest()
     private var onCPU = false
     private var triedCPU = false
@@ -192,10 +208,10 @@ final class DogDetector {
                                     y: (rect.minY + box.minY * rect.height) / height,
                                     width: box.width * rect.width / width,
                                     height: box.height * rect.height / height)
-                return DogDetection.Hit(box: mapped, label: dog.label, summary: dog.summary)
+                return DogDetection.Hit(box: mapped, animalName: dog.animalName, label: dog.label, summary: dog.summary)
             }
             guard detection.box != nil else {
-                if miss.noAnimals { miss.detail = "Partial dog at crop edge" }
+                if miss.noAnimals { miss.detail = "Partial animal at crop edge" }
                 continue
             }
             detection.prefix = name + " · " + detection.prefix
@@ -240,12 +256,12 @@ final class DogDetector {
         try handler.perform([request])
         return DogDetection.evaluate((request.results ?? []).compactMap { observation in
             guard let label = observation.labels.first else { return nil }
-            return .init(isDog: label.identifier == VNAnimalIdentifier.dog.rawValue,
+            return .init(animal: VNAnimalIdentifier(rawValue: label.identifier),
                          label: label.confidence, confidence: observation.confidence, bounds: observation.boundingBox)
-        })
+        }, filter: filter)
     }
 
-    static func testPhoto(_ url: URL) -> String {
+    static func testPhoto(_ url: URL, filter: PetFilter = PetFilter()) -> String {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -255,7 +271,7 @@ final class DogDetector {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return "Could not read image"
         }
-        let result = DogDetector().check(image)
-        return (result.box == nil ? "" : "Dog detected · ") + result.summary
+        let result = DogDetector(filter: filter).check(image)
+        return (result.animalName.map { "\($0) detected · " } ?? "") + result.summary
     }
 }

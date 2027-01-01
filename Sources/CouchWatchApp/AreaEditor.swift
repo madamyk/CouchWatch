@@ -283,7 +283,7 @@ struct AreaOverlay: View {
                 Label("Tracking shape", systemImage: "viewfinder").foregroundStyle(tint)
             } else {
                 if let score = monitor.dogScore {
-                    Text("Dog \(score.formatted(.percent.precision(.fractionLength(1))))").fixedSize()
+                    Text("\(monitor.animalName ?? "Pet") \(score.formatted(.percent.precision(.fractionLength(1))))").fixedSize()
                     Text("·")
                 }
                 if let best = match.best {
