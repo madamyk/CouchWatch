@@ -228,19 +228,16 @@ struct AreaOverlay: View {
         path.stroke(color.color, lineWidth: lineWidth)
             .allowsHitTesting(false)
 
-        // Anchor to the displayed left end of the top edge, including in mirrored previews.
         let bounds = path.boundingRect
-        let left = min(points[0].x, points[1].x)
-        let x = min(left + 15, max(0, size.width - 80))
-        let width = min(140, size.width - x)
+        let width = min(140, size.width)
         let y = bounds.minY >= 33 ? bounds.minY - 19
             : bounds.maxY + 33 <= size.height ? bounds.maxY + 19 : bounds.minY + 19
         Text(area.name).font(.caption.bold()).lineLimit(1).foregroundStyle(color.foreground)
             .padding(.horizontal, editing ? 8 : 9).padding(.vertical, 4)
             .background(color.color, in: Capsule())
             .shadow(color: .black.opacity(0.24), radius: 3, y: 1)
-            .frame(width: width, alignment: .leading)
-            .position(x: x + width / 2,
+            .frame(maxWidth: width)
+            .position(x: min(size.width - width / 2, max(width / 2, bounds.midX)),
                       y: min(size.height - 14, max(14, y)))
             .allowsHitTesting(false)
         if active {
