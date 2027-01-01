@@ -283,7 +283,7 @@ const player = createPlayer({
 function showActivity(visible) {
   $('activityPanel').hidden = !visible;
   $('toggleActivity').setAttribute('aria-expanded', String(visible));
-  $('toggleActivity').textContent = visible ? 'Hide activity' : 'Show activity';
+  $('activityLabel').textContent = visible ? 'Hide activity' : 'Show activity';
   if (!visible) activity.hide();
 }
 $('toggleActivity').onclick = () => {
