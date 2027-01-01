@@ -45,7 +45,7 @@ extension SessionReview.Event {
         switch visit.reason {
         case .lost: return "clock"
         case .exit: return "arrow.up.right"
-        case .paused: return "pause.circle"
+        case .paused: return "pause.fill"
         case .stopped: return "stop.circle"
         case .trackingOff: return "pause.circle"
         case .interrupted, nil: return "clock.badge.exclamationmark"
@@ -344,10 +344,8 @@ struct SessionTimeline: View {
                 if report.session.sounds.isEmpty {
                     Text("Activity").font(.headline)
                 } else {
-                    Picker("Activity", selection: $showingSounds) {
-                        Text("Visits").tag(false)
-                        Text("Sounds · \(report.session.sounds.count) \(report.session.sounds.count == 1 ? "episode" : "episodes")").tag(true)
-                    }.labelsHidden().pickerStyle(.segmented)
+                    ActivityTabs(showingSounds: $showingSounds, visits: report.activity.count,
+                                 sounds: report.session.sounds.count)
                     .onChange(of: showingSounds) { _, selected in
                         if selected, pinned == nil, let last = report.session.sounds.last { pinned = .time(last.time) }
                     }
@@ -355,7 +353,7 @@ struct SessionTimeline: View {
                 if showingSounds && !report.session.sounds.isEmpty {
                     SoundList(sounds: report.session.sounds, monitor: monitor, pinned: $pinned).id(report.session.id)
                 } else if events.isEmpty {
-                    Text("No confirmed visits in this session.").foregroundStyle(.secondary)
+                    EmptyVisits()
                 } else {
                     ScrollViewReader { reader in
                         ScrollView {
@@ -510,10 +508,16 @@ private struct SessionScrubber: View {
     private func tracks(width: CGFloat, markers: [SoundMarker]) -> some View {
         let chart = report.chart
         let height = trackHeight
+        func barShape(x: CGFloat, length: CGFloat, radius: CGFloat) -> UnevenRoundedRectangle {
+            let left: CGFloat = x <= 0 ? 0 : radius
+            let right: CGFloat = x + length >= width - 0.001 ? 0 : radius
+            return UnevenRoundedRectangle(topLeadingRadius: left, bottomLeadingRadius: left,
+                                          bottomTrailingRadius: right, topTrailingRadius: right)
+        }
         return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 9).fill(palette.accent.opacity(0.09)).frame(height: 38)
+            Rectangle().fill(palette.accent.opacity(0.09)).frame(height: 38)
             if hasSounds {
-                Capsule().fill(Color.primary.opacity(0.14)).frame(height: 2).offset(y: 53)
+                Rectangle().fill(Color.primary.opacity(0.14)).frame(height: 2).offset(y: 53)
             }
             ForEach(0...4, id: \.self) { i in
                 let fraction = Double(i) / 4
@@ -530,27 +534,30 @@ private struct SessionScrubber: View {
                     .offset(x: i == 0 ? 0 : i == 4 ? width - 84 : width * fraction - 42, y: height + 5)
             }
             ForEach(report.outside, id: \.start) { span in
-                let left = chart.fraction(at: span.start)
-                RoundedRectangle(cornerRadius: 4).fill(Accent(SessionReview.outsideColor).color)
-                    .frame(width: width * (chart.fraction(at: span.end) - left), height: 26)
-                    .offset(x: width * left, y: 6)
+                let x = width * chart.fraction(at: span.start)
+                let w = width * chart.fraction(at: span.end) - x
+                barShape(x: x, length: w, radius: 4)
+                    .fill(Accent(SessionReview.outsideColor).color)
+                    .frame(width: w, height: 26)
+                    .offset(x: x, y: 6)
             }
             ForEach(chart.intervals) { item in
                 let w = min(width, max(3, width * item.width))
-                RoundedRectangle(cornerRadius: 5).fill(Accent(item.visit.area.color).color)
+                let x = min(width - w, width * item.offset)
+                let shape = barShape(x: x, length: w, radius: 5)
+                shape.fill(Accent(item.visit.area.color).color)
                     .overlay {
                         let selected = cursor.event?.visit.id == item.id
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(selected ? palette.accent : Color.primary.opacity(0.18),
+                        shape.strokeBorder(selected ? palette.accent : Color.primary.opacity(0.18),
                                           lineWidth: selected ? 2 : 1)
                     }
-                    .frame(width: w, height: 26).offset(x: min(width - w, width * item.offset), y: 6)
+                    .frame(width: w, height: 26).offset(x: x, y: 6)
             }
             ForEach(report.pauses, id: \.start) { pause in
                 let x = width * chart.fraction(at: pause.start)
-                Image(systemName: "pause.circle.fill").font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(palette.accent).background(palette.surface, in: Circle())
-                    .position(x: min(width - 9, max(9, x)), y: 19)
+                let inset = min(width, TimelineBadge.diameter) / 2
+                TimelineBadge(symbol: "pause.fill", tint: palette.accent)
+                    .position(x: min(width - inset, max(inset, x)), y: 19)
                     .help("Paused at " + pause.start.preciseTime + " · " + elapsed(pause.duration))
             }
             if let time = cursor.time {
@@ -647,5 +654,55 @@ private struct SessionScrubber: View {
     private func hit(_ point: CGPoint, _ markers: [SoundMarker]) -> SoundMarker? {
         guard abs(point.y - 54) <= 15 else { return nil }
         return markers.first { abs($0.x - point.x) <= 15 }
+    }
+}
+
+private struct ActivityTabs: View {
+    @Environment(\.dogPalette) private var palette
+    @Binding var showingSounds: Bool
+    let visits: Int
+    let sounds: Int
+
+    var body: some View {
+        DashboardSwitch(options: [false, true], selection: $showingSounds,
+                        foreground: palette.onFill, highlight: palette.fill,
+                        inactive: .primary, background: Color.primary.opacity(0.08)) { sound in
+            let count = sound ? sounds : visits
+            HStack(spacing: 6) {
+                Image(systemName: sound ? "waveform" : "pawprint.fill")
+                Text(sound ? "Sounds" : "Visits")
+                Text(count, format: .number)
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 18, minHeight: 18)
+                    .background((sound == showingSounds ? palette.onFill : Color.primary).opacity(0.12), in: Capsule())
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(sound ? "Sounds" : "Visits")
+            .accessibilityValue(sound ? "\(count) \(count == 1 ? "episode" : "episodes")" : "\(count)")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Activity")
+    }
+}
+
+private struct EmptyVisits: View {
+    @Environment(\.dogPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pawprint.fill")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(palette.accent)
+                .frame(width: 36, height: 36)
+                .background(palette.accent.opacity(0.10), in: Circle())
+                .accessibilityHidden(true)
+            Text("No confirmed visits in this session.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.subtle, in: RoundedRectangle(cornerRadius: 14))
     }
 }

@@ -57,6 +57,26 @@ struct SoundMarker: Identifiable {
     }
 }
 
+struct TimelineBadge: View {
+    static let diameter: CGFloat = 24
+    let symbol: String
+    let tint: Color
+    var active = false
+    @Environment(\.dogPalette) private var palette
+
+    var body: some View {
+        ZStack {
+            let shape = Circle()
+            shape.fill(palette.surface)
+            shape.fill(tint.opacity(active ? 0.32 : 0.15))
+            shape.strokeBorder(tint.opacity(active ? 1 : 0.42), lineWidth: active ? 1.5 : 1)
+            Image(systemName: symbol).font(.system(size: 12, weight: .bold))
+        }
+        .foregroundStyle(tint)
+        .frame(width: Self.diameter, height: Self.diameter)
+    }
+}
+
 struct SoundBadge: View {
     let marker: SoundMarker
     let active: Bool
@@ -65,15 +85,7 @@ struct SoundBadge: View {
         let first = marker.sounds[marker.sounds.startIndex].kind
         let kind: DogSound.Kind = marker.sounds.contains { $0.kind == .talk } ? .talk : first
         let tint = marker.sounds.allSatisfy { $0.kind == kind } ? kind.tint(palette) : palette.accent
-        ZStack {
-            let shape = RoundedRectangle(cornerRadius: 12, style: .circular)
-            shape.fill(palette.surface)
-            shape.fill(tint.opacity(active ? 0.32 : 0.15))
-            shape.strokeBorder(tint.opacity(active ? 1 : 0.42), lineWidth: active ? 1.5 : 1)
-            Image(systemName: kind.symbol).font(.system(size: 12, weight: .bold))
-        }
-        .foregroundStyle(tint)
-        .frame(width: 24, height: 24)
+        TimelineBadge(symbol: kind.symbol, tint: tint, active: active)
         .overlay(alignment: .topTrailing) {
             if marker.sounds.count > 1 {
                 Text(marker.sounds.count > 99 ? "99+" : String(marker.sounds.count))

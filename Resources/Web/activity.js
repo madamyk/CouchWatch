@@ -240,6 +240,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     $('timeline').hidden = !chart;
     if (!chart) {
       layoutChanged($('bars'), null);
+      layoutChanged($('pauseTrack'), null);
       layoutChanged($('totals'), null);
       return drawSoundTrack(null, []);
     }
@@ -308,7 +309,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     $('midpoint').textContent = middle === $('from').textContent || middle === $('through').textContent ? '' : middle;
     const scale = 360 / Math.max(0.001, active);
     const bars = $('bars');
-    layoutChanged(bars, [chart.id, chart.outside?.length, visits.map(v => v.id), chart.pauses?.length]);
+    layoutChanged(bars, [chart.id, chart.outside?.length, visits.map(v => v.id)]);
     let position = 0;
     function bar(shape) {
       const existing = bars.children[position++];
@@ -317,33 +318,50 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       bars.append(node);
       return node;
     }
+    function placeBar(x, width, attrs) {
+      const path = bar('path');
+      const end = x + width;
+      const radius = Math.min(5, width / 2);
+      const left = x <= 0 ? 0 : radius;
+      const right = end >= 359.999 ? 0 : radius;
+      const d = `M${x + left} 7 H${end - right} Q${end} 7 ${end} ${7 + right}
+                 V${37 - right} Q${end} 37 ${end - right} 37 H${x + left}
+                 Q${x} 37 ${x} ${37 - left} V${7 + left} Q${x} 7 ${x + left} 7 Z`;
+      path.setAttribute('d', d);
+      for (const [name,value] of Object.entries(attrs)) path.setAttribute(name, value);
+      return path;
+    }
     for (const [start, end] of chart.outside || []) {
-      const rect = bar('rect');
       const left = activeSeconds(chart, start);
-      const attrs = {x:left * scale, width:(activeSeconds(chart, end) - left) * scale, y:7, height:30, rx:5,
-                     fill:chart.outsideColor, 'aria-label':'Other place · ' + time(start) + ' – ' + time(end)};
-      for (const [name,value] of Object.entries(attrs)) rect.setAttribute(name, value);
+      placeBar(left * scale, (activeSeconds(chart, end) - left) * scale, {
+        fill:chart.outsideColor, 'aria-label':'Other place · ' + time(start) + ' – ' + time(end)
+      });
     }
     for (const v of visits) {
-      const rect = bar('rect');
       const width = Math.max(4, v.width * 360);
-      const attrs = {x:Math.min(360 - width, v.offset * 360), width, y:7, height:30, rx:5,
-                     fill:v.color, tabindex:0, role:'button', 'aria-label':describe(v)};
-      for (const [name,value] of Object.entries(attrs)) rect.setAttribute(name, value);
-      rect.onclick = () => openPhoto(v);
-      rect.onkeydown = event => {
+      const path = placeBar(Math.min(360 - width, v.offset * 360), width, {
+        fill:v.color, tabindex:0, role:'button', 'aria-label':describe(v)
+      });
+      path.onclick = () => openPhoto(v);
+      path.onkeydown = event => {
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openPhoto(v); }
       };
     }
-    for (const [start, end] of chart.pauses || []) {
-      const x = Math.min(350, Math.max(10, activeSeconds(chart, start) * scale));
-      const mark = bar('path');
-      mark.setAttribute('d', 'M0 -10a10 10 0 1 0 0 20a10 10 0 1 0 0 -20M-4 -4h3v8h-3ZM1 -4h3v8H1Z');
-      mark.setAttribute('fill-rule','evenodd');
-      mark.setAttribute('fill','var(--accent)');
-      mark.setAttribute('transform', 'translate(' + x + ' 22)');
-      mark.setAttribute('aria-label','Paused · ' + time(start) + (end > start ? ' – ' + time(end) : ''));
+    const pauses = chart.pauses || [];
+    const trackPauses = $('pauseTrack');
+    if (layoutChanged(trackPauses, pauses.length)) {
+      for (const _ of pauses) {
+        const mark = document.createElement('span');
+        mark.setAttribute('role', 'img');
+        trackPauses.append(mark);
+      }
     }
+    pauses.forEach(([start, end], index) => {
+      const mark = trackPauses.children[index];
+      const percent = activeSeconds(chart, start) * scale / 360 * 100;
+      mark.style.left = `clamp(15px, ${percent}%, 100% - 15px)`;
+      mark.setAttribute('aria-label','Paused · ' + time(start) + (end > start ? ' – ' + time(end) : ''));
+    });
   }
   function timeline(data) {
     const sessions = data.sessions;
