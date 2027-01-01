@@ -113,6 +113,16 @@ import CouchWatch
         XCTAssertTrue(requests.allSatisfy { $0.value(forHTTPHeaderField: "Content-Encoding") == "aes128gcm" })
     }
 
+    func testDashboardOnlyShowsBatteryWhenUnplugged() throws {
+        for power in [MacBattery.Power.charging, .external, .unknown] {
+            let battery = try XCTUnwrap(MacBattery(current: 9, maximum: 100, power: power))
+            XCTAssertNil(battery.dashboardStatus)
+        }
+        let battery = try XCTUnwrap(MacBattery(current: 9, maximum: 100, power: .battery))
+        XCTAssertEqual(battery.dashboardStatus?["percent"] as? Int, 9)
+        XCTAssertEqual(battery.dashboardStatus?["low"] as? Bool, true)
+    }
+
     func testBatteryAlertOnlyOncePerDrop() async throws {
         XCTAssertNil(MacBattery(current: 0, maximum: 0, power: .battery))
         XCTAssertNil(MacBattery(current: 101, maximum: 100, power: .battery))

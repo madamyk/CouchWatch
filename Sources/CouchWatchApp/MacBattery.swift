@@ -8,6 +8,11 @@ struct MacBattery {
     let percent: Int
     var low: Bool { percent < 10 }
 
+    var dashboardStatus: [String: Any]? {
+        guard power == .battery else { return nil }
+        return ["percent": percent, "low": low]
+    }
+
     init?(current: Int, maximum: Int, power: Power) {
         guard maximum > 0, (0...maximum).contains(current) else { return nil }
         self.power = power

@@ -55,8 +55,7 @@ function renderBattery(battery) {
   $('batteryWarning').hidden = !battery?.low;
   if (!battery) return;
   icon.className = battery.low ? 'low' : '';
-  icon.setAttribute('aria-label', 'Mac battery ' + battery.percent + '%' + (battery.charging ? ', charging' : ''));
-  $('batteryBolt').setAttribute('visibility', battery.charging ? 'visible' : 'hidden');
+  icon.setAttribute('aria-label', 'Mac battery ' + battery.percent + '%');
   $('batteryLevel').textContent = 'Mac ' + battery.percent + '%';
   $('batteryFill').setAttribute('width', 13.5 * battery.percent / 100);
 }
