@@ -174,6 +174,26 @@ struct DashboardNavigation {
     }
 }
 
+private struct LiveCameraDot: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Circle().fill(.green)
+            .overlay(Circle().stroke(.black.opacity(0.55), lineWidth: 1))
+            .frame(width: 8, height: 8)
+            .background {
+                if !reduceMotion {
+                    Circle().fill(.green.opacity(0.35))
+                        .phaseAnimator([false, true]) { halo, expanded in
+                            halo.scaleEffect(expanded ? 2 : 1).opacity(expanded ? 0 : 1)
+                        } animation: { expanded in
+                            expanded ? .easeOut(duration: 2) : nil
+                        }
+                }
+            }
+    }
+}
+
 struct Dashboard: View {
     @EnvironmentObject private var updates: SoftwareUpdates
     @Environment(\.dogPalette) private var palette
@@ -372,11 +392,16 @@ struct Dashboard: View {
     }
 
     private func tabLabel(_ page: DashboardPage) -> some View {
+        let live = page == .camera && monitor.fresh
         let ready = page == .settings ? updates.readyVersion : nil
-        let status = ready.map { "Update to v\($0) ready to install" } ?? ""
+        let status = live ? "Camera live" : ready.map { "Update to v\($0) ready to install" } ?? ""
         return Label(page.rawValue, systemImage: page.icon)
             .overlay(alignment: .trailing) {
-                if ready != nil {
+                if live {
+                    LiveCameraDot()
+                        .offset(x: 12, y: -3)
+                        .accessibilityHidden(true)
+                } else if ready != nil {
                     Circle().fill(palette.fill)
                         .overlay(Circle().stroke(palette.onFill.opacity(0.85), lineWidth: 1.5))
                         .frame(width: 7, height: 7)
@@ -384,7 +409,7 @@ struct Dashboard: View {
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.trailing, ready == nil ? 0 : 12)
+            .padding(.trailing, status.isEmpty ? 0 : 12)
             .accessibilityValue(status)
             .help(page.rawValue + " (" + page.shortcut + ")" + (status.isEmpty ? "" : " · " + status))
     }

@@ -217,6 +217,8 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       button.onclick = () => {
         const index = episodes.findIndex(s => s.time === selectedSound);
         chooseSound(episodes[(index + 1) % episodes.length]);
+        $('sounds').open = true;
+        $('soundTimes').querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest'});
       };
     });
   }
@@ -286,8 +288,16 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
         if (sound.photo) button.append(indicatorIcon('camera'));
         if (sound.clip) button.append(indicatorIcon('clip'));
         button.append(stamp);
-        button.setAttribute('aria-label', sound.label + ' · ' + stamp.textContent + (sound.clip ? ' · Clip' : '') + (sound.photo ? ' · Photo' : ''));
-        button.onclick = () => chooseSound(sound);
+        button.setAttribute('aria-label', (sound.clip ? 'Play ' : '') + sound.label + ' · ' + stamp.textContent + (sound.photo ? ' · Photo' : ''));
+        button.onclick = () => {
+          chooseSound(sound);
+          if (!sound.clip) return;
+          // Keep play() inside the tap for Safari, even when the marker already selected this clip.
+          clip.play().catch(error => {
+            if (clipID !== sound.clip || error.name === 'AbortError' || clip.error) return;
+            notice('Couldn’t start the clip. Tap play in the audio player to retry.');
+          });
+        };
         times.append(button);
       }
     }

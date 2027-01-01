@@ -204,7 +204,7 @@ summary {color:var(--accent);font-weight:600;cursor:pointer}
   box-shadow:0 0 0 3px #56e58c20;
 }
 @media (prefers-reduced-motion:no-preference) {
-  #connection.connected::before {animation:heartbeat 2s ease-out infinite}
+  #connection.connected::before,#playback[data-state=live]::before {animation:heartbeat 2s ease-out infinite}
 }
 @keyframes heartbeat {
   0% {box-shadow:0 0 0 0 #56e58c80}
@@ -251,7 +251,7 @@ select {max-width:62%;font:inherit;font-size:16px;color:var(--accent);background
 #playhead::before {content:"";position:absolute;top:-4px;left:-4px;width:10px;height:10px;border-radius:50%;
   background:var(--accent);box-shadow:0 0 0 2px var(--surface)}
 #slider:disabled ~ #playhead {display:none}
-#snapshot {width:100%;margin-top:12px;border-radius:10px}
+#snapshot {width:100%;aspect-ratio:auto 16/9;margin-top:12px;border-radius:10px}
 #change {font-size:13px}
 article div {flex:1}
 article button {padding:0 10px}
