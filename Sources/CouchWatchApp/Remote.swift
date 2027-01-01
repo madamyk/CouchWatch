@@ -501,7 +501,17 @@ extension Monitor: RemoteWatch {}
         microphoneOn = false
     }
 
+    private(set) var battery: MacBattery?
+    private var nextBatteryCheck: ContinuousClock.Instant?
+
     func tick(now: ContinuousClock.Instant = .now) {
+        if access?.pairing != nil, now >= (nextBatteryCheck ?? now) {
+            nextBatteryCheck = now + .seconds(15)
+            battery = MacBattery.read()
+            if let battery {
+                push.updateBattery(battery, session: startController?.currentSessionID)
+            }
+        }
         // The visible dashboard requests status every two seconds. Allow a few
         // missed polls without losing the browser pairing or the live lease.
         if let lastDashboardContact, lastDashboardContact.duration(to: now) >= .seconds(8) {

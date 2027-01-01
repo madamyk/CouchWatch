@@ -239,6 +239,17 @@ struct PushSubscription: Codable, Equatable, Sendable {
         send(alert.body, test: false)
     }
 
+    private var wasLowOnBattery = false
+
+    func updateBattery(_ battery: MacBattery, session: UUID?) {
+        guard battery.power != .unknown else { return }
+        let lowOnBattery = battery.low && battery.power == .battery
+        // Consume muted transitions too, so unmuting never replays an alert.
+        defer { wasLowOnBattery = lowOnBattery }
+        guard lowOnBattery, !wasLowOnBattery, subscription != nil, !muted(for: session) else { return }
+        send("Mac battery low (\(battery.percent)%). Monitoring may stop if the Mac loses power.", test: false)
+    }
+
     private func send(_ body: String, test: Bool) {
         guard let target = subscription else { return }
         let id = UUID()

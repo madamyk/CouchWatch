@@ -46,6 +46,10 @@ struct DashboardReply {
         status["dashboardVersion"] = dashboardVersion
         status["savePending"] = startController?.hasPendingSave == true
         status["version"] = AppVersion.label
+        if let battery = remote.battery {
+            status["battery"] = ["percent": battery.percent, "low": battery.low,
+                                 "charging": battery.power == .charging] as [String: Any]
+        }
         status["talkVolume"] = remote.talk.volume
         status["visitIndicator"] = observation.indicator?.rawValue
         status["title"] = monitor.header

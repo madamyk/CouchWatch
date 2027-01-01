@@ -113,6 +113,36 @@ import CouchWatch
         XCTAssertTrue(requests.allSatisfy { $0.value(forHTTPHeaderField: "Content-Encoding") == "aes128gcm" })
     }
 
+    func testBatteryAlertOnlyOncePerDrop() async throws {
+        XCTAssertNil(MacBattery(current: 0, maximum: 0, power: .battery))
+        XCTAssertNil(MacBattery(current: 101, maximum: 100, power: .battery))
+        let threshold = try XCTUnwrap(MacBattery(current: 20, maximum: 200, power: .battery))
+        let low = try XCTUnwrap(MacBattery(current: 19, maximum: 200, power: .battery))
+        XCTAssertFalse(threshold.low)
+        XCTAssertEqual(low.percent, 9)
+        XCTAssertTrue(low.low)
+
+        var sent = 0
+        let push = WebPush { _ in sent += 1; return 201 }
+        push.reset(restoring: PushSubscription(id: UUID(), endpoint: "https://web.push.apple.com/sample",
+            receiver: P256.KeyAgreement.PrivateKey().publicKey.x963Representation,
+            auth: Data(repeating: 1, count: 16), signingKey: P256.Signing.PrivateKey().rawRepresentation))
+        push.updateBattery(threshold, session: nil)
+        for power in [MacBattery.Power.charging, .external, .unknown] {
+            push.updateBattery(try XCTUnwrap(MacBattery(current: 9, maximum: 100, power: power)), session: nil)
+        }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(sent, 0)
+        push.updateBattery(low, session: nil)
+        push.updateBattery(low, session: UUID())
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(sent, 1)
+        push.updateBattery(threshold, session: nil)
+        push.updateBattery(low, session: nil)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(sent, 2)
+    }
+
     func testMuteExpiryAndSessionScopeWithoutReplayingEvents() async throws {
         var sent = 0
         let push = WebPush { _ in sent += 1; return 201 }
@@ -145,7 +175,10 @@ import CouchWatch
         XCTAssertFalse(push.muted(for: UUID()))
         XCTAssertFalse(push.muted(for: nil))
         bark()
+        let low = try XCTUnwrap(MacBattery(current: 0, maximum: 100, power: .battery))
+        push.updateBattery(low, session: session)
         XCTAssertEqual(try mute("off"), 204)
+        push.updateBattery(low, session: session)
         for _ in 0..<5 { await Task.yield() }
         XCTAssertEqual(sent, 0)
         bark()

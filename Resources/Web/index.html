@@ -29,7 +29,19 @@
       </g>
     </svg>
     <h1 id="title">CouchWatch</h1>
-    <span id="connection" role="status" hidden>Connecting</span>
+    <div class="macStatus">
+      <span id="connection" role="status" hidden>Connecting</span>
+      <div id="battery" role="img" hidden>
+        <svg viewBox="0 0 22 12" width="20" height="11" fill="currentColor" aria-hidden="true">
+          <rect x=".75" y=".75" width="18" height="10.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <rect id="batteryFill" x="3" y="3" height="6" rx="1"/>
+          <rect x="20" y="4" width="2" height="4" rx="1"/>
+          <path id="batteryBolt" visibility="hidden" d="M11 0 5.5 7H9L8 12 14 5H10.5Z"
+                fill="var(--accent)" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round" paint-order="stroke"/>
+        </svg>
+        <span id="batteryLevel"></span>
+      </div>
+    </div>
     <button id="bell" hidden aria-label="Notifications" aria-controls="alerts" aria-expanded="false">
       <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M5 10a7 7 0 0 1 14 0c0 3 1 5 2 7H3c1-2 2-4 2-7ZM10 20a2.5 2.5 0 0 0 4 0"/>
@@ -37,6 +49,7 @@
       </svg>
     </button>
   </header>
+  <p id="batteryWarning" role="alert" hidden>Mac battery low. Monitoring may stop if the Mac loses power.</p>
   <div id="linkState">
     <div class="linkMark" aria-hidden="true">
       <svg viewBox="0 0 42 42" width="46" height="46" fill="currentColor"><use href="#paw"/></svg>

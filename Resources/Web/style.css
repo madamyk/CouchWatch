@@ -18,7 +18,12 @@ main {max-width:620px;margin:auto;padding:calc(24px + env(safe-area-inset-top)) 
 header,.title,.row,article {display:flex;align-items:center;gap:10px}
 header {margin-bottom:20px;color:var(--accent)}
 h1 {color:var(--text);font-size:20px;letter-spacing:-.6px}
-header span,.title span {margin-left:auto;font-size:13px;color:var(--muted)}
+.macStatus {margin-left:auto;flex:none;display:grid;justify-items:end;gap:3px}
+#battery {display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+#battery.low,#batteryWarning {color:var(--danger);font-weight:600}
+#batteryWarning {background:color-mix(in srgb,var(--danger) 10%,transparent);border-radius:12px;
+  margin:-6px 0 16px;padding:10px 12px;font-size:14px;line-height:1.4}
+#connection,.title span {margin-left:auto;font-size:13px;color:var(--muted)}
 section,form,dialog {border:1px solid #ffffff0f;border-radius:22px;padding:18px;background:var(--surface)}
 .eyebrow {color:var(--accent);font-size:14px;font-weight:600;letter-spacing:.15px;margin-bottom:9px}
 h2 {font-size:clamp(23px,6.6vw,32px);line-height:1.15;letter-spacing:-.75px;overflow-wrap:anywhere}

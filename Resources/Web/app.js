@@ -33,6 +33,7 @@ let status, lastContact, polling = false, generation = 0;
 let pairing = false, updatingSettings = false;
 let failures = 0;
 function linkState(title, hint, disconnected = false) {
+  if (title) renderBattery();
   const panel = $('linkState');
   panel.hidden = !title;
   $('connection').hidden = !!title;
@@ -47,6 +48,17 @@ function linkState(title, hint, disconnected = false) {
   // Avoid repeating the same live announcement on every poll.
   if ($('linkTitle').textContent !== title) $('linkTitle').textContent = title;
   if ($('linkHint').textContent !== hint) $('linkHint').textContent = hint;
+}
+function renderBattery(battery) {
+  const icon = $('battery');
+  icon.hidden = !battery;
+  $('batteryWarning').hidden = !battery?.low;
+  if (!battery) return;
+  icon.className = battery.low ? 'low' : '';
+  icon.setAttribute('aria-label', 'Mac battery ' + battery.percent + '%' + (battery.charging ? ', charging' : ''));
+  $('batteryBolt').setAttribute('visibility', battery.charging ? 'visible' : 'hidden');
+  $('batteryLevel').textContent = 'Mac ' + battery.percent + '%';
+  $('batteryFill').setAttribute('width', 13.5 * battery.percent / 100);
 }
 function connection(label) {
   const badge = $('connection');
@@ -290,6 +302,7 @@ function show(data) {
   lastContact = time(data.now);
   linkState();
   connection('Connected');
+  renderBattery(data.battery);
   $('pair').hidden = true;
   $('dashboard').hidden = false;
   const root = document.documentElement;
@@ -374,6 +387,7 @@ async function refresh() {
       }
     }
     alerts.hide();
+    renderBattery();
     status = null;
   } finally { polling = false; }
 }
