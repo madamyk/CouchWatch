@@ -57,6 +57,19 @@ final class TwoDogTests: XCTestCase {
         XCTAssertEqual(monitor.phoneObservation.indicator, .outside)
     }
 
+    func testTrackedDogWinsWithinCurrentAreaEvenWhenOtherScoreIncreases() throws {
+        let start = Date()
+        var tracker = AreaTracker(session: WatchSession(start: start, areas: [.couch]), interval: .two)
+        for t in [0.0, 0.5] {
+            _ = tracker.sample(area: .couch, evidence: .on, at: start.addingTimeInterval(t)) { Data() }
+        }
+        let previous = CGRect(x: 0.30, y: 0.55, width: 0.125, height: 0.15)
+        var pair = DogDetection.evaluate([dog(0.55, 0.99), dog(0.31, 0.72)])
+        _ = pair.selectDog(in: [.couch], tracker: tracker, trackedBox: previous)
+        XCTAssertEqual(pair.dogScore, 0.72)
+        XCTAssertEqual(pair.box?.minX, 0.31)
+    }
+
     func testDogsInDifferentAreasKeepPendingAndOpenVisitUntilTransfer() throws {
         let couch = WatchArea.couch
         let bed = WatchArea(name: "Bed", color: 0, seat: Seat(rect: CGRect(x: 0, y: 0.4, width: 0.15, height: 0.4)))

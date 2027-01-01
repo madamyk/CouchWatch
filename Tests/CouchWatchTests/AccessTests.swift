@@ -62,9 +62,9 @@ final class AccessTests: XCTestCase {
         XCTAssertTrue(monitor.detectBarks && monitor.detectWhimpersAndHowls)
         XCTAssertEqual(try status()["barks"] as? Bool, true)
         XCTAssertFalse(defaults.bool(forKey:"detectBarks"))
-        headers["X-Tracking"] = "15"
+        headers["X-Tracking"] = "on"
         XCTAssertEqual(remote.respond(request("POST", "/tracking", headers)).status, 204)
-        XCTAssertEqual(camera.schedule.interval, .fifteen)
+        XCTAssertNotNil(camera.id)
         XCTAssertEqual(remote.respond(request("POST", "/pause", headers)).status, 204)
         XCTAssertFalse(monitor.pause())
         XCTAssertEqual(sounds.stops, 1)
@@ -79,7 +79,7 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(monitor.phase, .armed)
         XCTAssertEqual(monitor.sessions.map { $0.id }, [watch])
         XCTAssertEqual(monitor.sessions.first?.pauses.count, 1)
-        XCTAssertEqual(camera.schedule.interval, .fifteen)
+        XCTAssertNotNil(camera.id)
         XCTAssertEqual(try XCTUnwrap(status()["until"] as? Double), deadline, accuracy: 1.1)
         XCTAssertFalse(monitor.remoteWatch)
         XCTAssertFalse(monitor.canExtend)
@@ -770,7 +770,7 @@ final class AccessTests: XCTestCase {
         }
         func post(_ path: String) -> Int { remote.respond(request("POST", path, headers)).status }
         let original = try XCTUnwrap(monitor.sessions.first?.id)
-        monitor.setSessionTracking(.ten)
+        monitor.setSessionTracking(false)
         XCTAssertTrue(monitor.setSessionSound(.detectBarks, enabled: true))
         XCTAssertNil(try status()["nextSessionSeconds"])
         XCTAssertEqual(post("/return-to-standby"), 401)
@@ -784,7 +784,7 @@ final class AccessTests: XCTestCase {
         XCTAssertNil(camera.receive)
         XCTAssertFalse(monitor.soundListening)
         XCTAssertTrue(monitor.detectBarks)
-        XCTAssertEqual(monitor.detectionInterval, .ten)
+        XCTAssertFalse(monitor.trackingEnabled)
         XCTAssertFalse(defaults.bool(forKey:"detectBarks"))
         XCTAssertFalse(monitor.paused)
         let first = try XCTUnwrap(status()["standby"] as? String)
@@ -803,7 +803,7 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(monitor.areas.first?.name, "Sofa")
         XCTAssertEqual(monitor.countdown, 1800)
         XCTAssertEqual(monitor.minutes, 15)
-        XCTAssertEqual(monitor.detectionInterval, .ten)
+        XCTAssertFalse(monitor.trackingEnabled)
         XCTAssertTrue(monitor.detectBarks)
         XCTAssertEqual(post("/return-to-standby"), 409)
         XCTAssertTrue(monitor.pause())
@@ -910,9 +910,7 @@ final class AccessTests: XCTestCase {
         XCTAssertNil(monitor.standby)
         monitor.areas[0].name = "  Sofa  "
         monitor.addArea(.suggested(in: monitor.areas))
-        monitor.detectionInterval = .ten
-        XCTAssertEqual(camera.schedule.interval, .ten)
-        XCTAssertEqual(defaults.integer(forKey: "detectionIntervalSeconds"), 10)
+        XCTAssertEqual(camera.schedule.interval, .two)
         let staleCallback = camera.receive
         await monitor.enableStandby()
         XCTAssertEqual(monitor.phase, .idle)
@@ -961,7 +959,7 @@ final class AccessTests: XCTestCase {
         XCTAssertFalse(monitor.soundEnabled)
         XCTAssertEqual(try status()["soundEnabled"] as? Bool, false)
         XCTAssertEqual(monitor.sessions.count, 1)
-        XCTAssertEqual(camera.schedule.interval, .ten)
+        XCTAssertEqual(camera.schedule.interval, .two)
         XCTAssertEqual(monitor.sessions.first?.areas.map(\.name), ["Sofa", "Bed"])
         XCTAssertEqual(monitor.countdown, 900)
         XCTAssertFalse(monitor.canExtend)
@@ -1204,7 +1202,7 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(get(exit).status, 404)
         XCTAssertEqual(get("/photo/" + watch.visits[1].id.uuidString + "/exit").status, 404)
         XCTAssertEqual((status["sessions"] as? [Any])?.count, 1)
-        XCTAssertEqual(status["interval"] as? Int, 2)
+        XCTAssertNil(status["interval"])
         XCTAssertEqual(status["accent"] as? String, "#FD90BC")
         XCTAssertEqual(post("/live").status, 401)
         headers["X-Tracking"] = "off"
@@ -1226,23 +1224,20 @@ final class AccessTests: XCTestCase {
         XCTAssertNil(cameraOnly["visitIndicator"])
         headers["X-Watch"] = "previous"
         XCTAssertEqual(post("/disarm").status, 409)
-        headers["X-Tracking"] = "5"
+        headers["X-Tracking"] = "on"
         XCTAssertEqual(post("/tracking").status, 409)
         headers["X-Watch"] = watch.watchID
         watch.canTrack = false
         XCTAssertEqual(post("/tracking").status, 409)
         watch.canTrack = true
-        for invalid in [nil, "0", "7", "30.0", "on"] {
+        for invalid in [nil, "0", "7", "30.0", "5"] {
             headers["X-Tracking"] = invalid
             XCTAssertEqual(post("/tracking").status, 400)
         }
         XCTAssertFalse(watch.trackingEnabled)
-        for seconds in [2, 5, 10, 15, 30] {
-            headers["X-Tracking"] = String(seconds)
-            XCTAssertEqual(post("/tracking").status, 204)
-            XCTAssertTrue(watch.trackingEnabled)
-            XCTAssertEqual(watch.detectionInterval.rawValue, seconds)
-        }
+        headers["X-Tracking"] = "on"
+        XCTAssertEqual(post("/tracking").status, 204)
+        XCTAssertTrue(watch.trackingEnabled)
         XCTAssertNil(remote.live)
         XCTAssertEqual(post("/extend").status, 204)
         XCTAssertEqual(watch.countdown, 1860)
@@ -1279,12 +1274,8 @@ final class AccessTests: XCTestCase {
     }
     var trackingEnabled = true
     var canTrack = true
-    var detectionInterval: DetectionInterval = .two
     var accentRGB = 0xFD90BC
-    func setSessionTracking(_ interval: DetectionInterval?) {
-        if let interval { detectionInterval = interval }
-        trackingEnabled = interval != nil
-    }
+    func setSessionTracking(_ enabled: Bool) { trackingEnabled = enabled }
     var phoneObservation: PhoneObservation {
         trackingEnabled ? PhoneObservation(title: "On couch", indicator: .confirmed) : PhoneObservation(title: "Camera only")
     }

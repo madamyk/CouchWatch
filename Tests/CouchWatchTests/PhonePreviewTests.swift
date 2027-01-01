@@ -27,10 +27,10 @@ import XCTest
         XCTAssertEqual(try load("/tracking", tracking: "off").status, 204)
         XCTAssertEqual(try status()["tracking"] as? Bool, false)
         XCTAssertEqual(try status()["visitIndicator"] as? String, "")
-        XCTAssertEqual(try load("/tracking", tracking: "15").status, 204)
-        XCTAssertEqual(try status()["interval"] as? Int, 15)
+        XCTAssertEqual(try load("/tracking", tracking: "on").status, 204)
+        XCTAssertEqual(try status()["tracking"] as? Bool, true)
         XCTAssertEqual(try load("/tracking", tracking: "off").status, 204)
-        XCTAssertEqual(try status()["interval"] as? Int, 15)
+        XCTAssertNil(try status()["interval"])
         var change = URLRequest(url: try XCTUnwrap(URL(string: "dogcam-preview://phone/sound-detection")))
         change.setValue("off", forHTTPHeaderField: "X-Enabled")
         for detector in ["barks", "whimpers"] {

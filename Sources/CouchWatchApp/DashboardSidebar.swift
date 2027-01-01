@@ -115,6 +115,9 @@ struct DashboardPanel<Controls: View>: View {
                 Group {
                     if let check = monitor.lastDetection {
                         Text("Last dog check  \(check.warsaw)")
+                        if monitor.latest.interval.rawValue >= 10 {
+                            Text("Still · Checks every \(monitor.latest.interval.rawValue)s")
+                        }
                     } else if let last = monitor.lastFrame {
                         Text("Last frame  \(last.warsaw)")
                     }

@@ -352,6 +352,7 @@ private struct NotificationSettings: View {
     }
 
     var body: some View {
+        let areas = monitor.savedAreas
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("iPhone notifications").font(.headline)
@@ -379,16 +380,23 @@ private struct NotificationSettings: View {
                     SettingsToggle(title: "Whimpering & howling", symbol: DogSound.Kind.whimper.symbol,
                                    isOn: $monitor.alerts.whimperingAndHowling)
                 }
-                ForEach(Array(stride(from: 0, to: monitor.areas.count, by: 2)), id: \.self) { index in
+                if areas.isEmpty {
                     Divider()
-                    if index + 1 < monitor.areas.count {
+                    Text("Save a watch area in camera setup to enable entry alerts.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(stride(from: 0, to: areas.count, by: 2)), id: \.self) { index in
+                    Divider()
+                    if index + 1 < areas.count {
                         SettingsPair {
-                            areaToggle(monitor.areas[index])
+                            areaToggle(areas[index])
                         } right: {
-                            areaToggle(monitor.areas[index + 1])
+                            areaToggle(areas[index + 1])
                         }
                     } else {
-                        areaToggle(monitor.areas[index]).font(.callout)
+                        areaToggle(areas[index]).font(.callout)
                     }
                 }
             }
@@ -426,61 +434,11 @@ private struct DisplayHint: View {
 }
 
 struct VisitTrackingSettings: View {
-    enum Mode { case live, settings }
-
     @ObservedObject var monitor: Monitor
-    let mode: Mode
 
-    private var tracking: some View {
+    var body: some View {
         SettingsToggle(title: "Track visits", symbol: "pawprint.fill", isOn: $monitor.trackingEnabled)
             .disabled(monitor.startingApprovedWatch || (!monitor.canTrack && !monitor.trackingEnabled))
-    }
-
-    private var interval: some View {
-        DetectionIntervalPicker(monitor: monitor)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Check interval")
-    }
-
-    var body: some View {
-        if mode == .settings {
-            SettingsPair { tracking } right: { interval }
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                tracking
-                if monitor.trackingEnabled && !monitor.startingApprovedWatch { interval }
-            }
-        }
-    }
-}
-
-struct DetectionIntervalPicker: View {
-    @ObservedObject var monitor: Monitor
-    @Environment(\.dogPalette) private var palette
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(DetectionInterval.allCases, id: \.self) { interval in
-                let selected = monitor.detectionInterval == interval
-                Button {
-                    monitor.detectionInterval = interval
-                } label: {
-                    Text("\(interval.rawValue)s")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .frame(maxWidth: .infinity, minHeight: 26)
-                        .foregroundStyle(selected ? palette.onFill : Color.primary)
-                        .background(selected ? palette.fill : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Check every \(interval.rawValue) seconds for this and future watches.")
-                .accessibilityLabel("Every \(interval.rawValue) seconds")
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(3)
-        .background(palette.inset, in: RoundedRectangle(cornerRadius: 9))
     }
 }
 
@@ -494,24 +452,16 @@ enum AppVersion {
 }
 
 struct DetectionSettings: View {
+    enum Mode { case live, settings }
+
     @ObservedObject var monitor: Monitor
-    var mode: VisitTrackingSettings.Mode = .live
+    var mode: Mode = .live
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Detection").font(.headline)
-                if mode == .settings {
-                    Spacer()
-                    Text(monitor.trackingEnabled
-                        ? "Visits take about \(monitor.detectionInterval.rawValue)s to confirm."
-                        : "The interval applies when you turn on tracking.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .help("Two checks confirm arrival and three confirm departure. Longer intervals can miss short visits.")
-                }
-            }
+            Text("Detection").font(.headline)
             SettingsGroup {
-                VisitTrackingSettings(monitor: monitor, mode: mode)
+                VisitTrackingSettings(monitor: monitor)
                 Divider().padding(.leading, mode == .settings ? 0 : 28)
                 SoundDetectionRows(monitor: monitor, paired: mode == .settings)
             }

@@ -118,6 +118,62 @@ import CouchWatch
         XCTAssertNil(defaults.object(forKey: "pendingStopAt"))
     }
 
+    func testSavedAreasExcludeCancelledSetupAndFollowEdits() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        defer { monitor.stop() }
+        try await camera.preparePreview(monitor)
+        monitor.addArea(.suggested(in: monitor.areas))
+        monitor.cancelPreparation()
+        XCTAssertTrue(monitor.savedAreas.isEmpty)
+
+        try await camera.preparePreview(monitor)
+        monitor.addArea(.suggested(in: monitor.areas))
+        let added = monitor.areas[1]
+        await monitor.enableStandby()
+        XCTAssertEqual(monitor.savedAreas.last, added)
+        XCTAssertFalse(monitor.alerts.areaIDs.contains(added.id))
+        monitor.alerts.areaIDs.insert(added.id)
+
+        try await camera.preparePreview(monitor)
+        monitor.areas[1].name = "Window"
+        monitor.removeArea(monitor.areas[0].id)
+        await monitor.enableStandby()
+        XCTAssertEqual(monitor.savedAreas.map(\.name), ["Window"])
+        XCTAssertEqual(monitor.savedAreas.first?.id, added.id)
+        XCTAssertTrue(monitor.alerts.areaIDs.contains(added.id))
+    }
+
+    func testHomeShowsOnlySavedAreasEvenWhenTrackingIsOff() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let history = try History(path: ":memory:")
+        let monitor = Monitor(defaults: defaults, history: history, camera: camera)
+        defer { monitor.stop() }
+        XCTAssertTrue(monitor.savedAreas.isEmpty)
+        try await camera.preparePreview(monitor)
+        monitor.addArea(.suggested(in: monitor.areas))
+        let saved = monitor.areas
+        XCTAssertEqual(saved.count, 2)
+        await monitor.enableStandby()
+        XCTAssertEqual(monitor.savedAreas, saved)
+        try await camera.preparePreview(monitor)
+        monitor.removeArea(saved[1].id)
+        monitor.cancelPreparation()
+        monitor.trackingEnabled = false
+        XCTAssertEqual(monitor.savedAreas, saved)
+        monitor.stop()
+        let restored = Monitor(defaults: defaults, history: history, camera: camera)
+        defer { restored.stop() }
+        XCTAssertEqual(restored.savedAreas, saved)
+        XCTAssertNil(camera.receive)
+    }
+
     func testSavedViewStartsLocallyAndEditingIsOptional() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

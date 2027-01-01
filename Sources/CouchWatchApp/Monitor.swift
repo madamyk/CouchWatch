@@ -42,20 +42,6 @@ import CouchWatch
     @Published var dogName: String {
         didSet { defaults.set(dogName, forKey: "dogName") }
     }
-    @Published private var currentInterval: DetectionInterval {
-        didSet {
-            if currentInterval != oldValue { diagnostic(.tracking, "Detection interval changed to \(currentInterval.rawValue)s") }
-            tracker?.interval = currentInterval
-            if hasAccess && trackingEnabled { camera.setTracking(schedule) }
-        }
-    }
-    var detectionInterval: DetectionInterval {
-        get { currentInterval }
-        set {
-            defaults.set(newValue.rawValue, forKey: "detectionIntervalSeconds")
-            currentInterval = newValue
-        }
-    }
     var darkAppearance: Bool {
         switch defaults.string(forKey: "appearance") {
         case "Light": return false
@@ -218,7 +204,7 @@ import CouchWatch
         didSet { defaults.set(saveExitPhotos, forKey: "saveExitPhotos") }
     }
     private var schedule: DetectionSchedule {
-        DetectionSchedule(id: detectionID, interval: detectionInterval)
+        DetectionSchedule(id: detectionID)
     }
     private let defaults: UserDefaults
     private let layouts: AreaLayoutStore
@@ -240,10 +226,9 @@ import CouchWatch
     }
 
     // Phone changes apply only to the watch the request was issued for.
-    func setSessionTracking(_ interval: DetectionInterval?) {
-        guard phase == .armed, interval == nil || canTrack else { return }
-        if let interval, interval != currentInterval { currentInterval = interval }
-        applyTracking(interval != nil)
+    func setSessionTracking(_ enabled: Bool) {
+        guard phase == .armed, !enabled || canTrack else { return }
+        applyTracking(enabled)
     }
 
     private func applyTracking(_ newValue: Bool) {
@@ -258,7 +243,7 @@ import CouchWatch
         drawing = false
         if !newValue {
             let now = Date()
-            session?.recordLocation(.unknown, at: now, interval: detectionInterval)
+            session?.recordLocation(.unknown, at: now, interval: .two)
             if let session {
                 let changes = tracker?.finish(.trackingOff, at: now) ?? []
                 recordVisits(changes, session: session.id, at: now, outside: session.outside, reload: true)
@@ -304,7 +289,8 @@ import CouchWatch
     private var pendingFinish: (watch: WatchSession, visits: [Visit], time: Date)?
     var hasPendingSave: Bool { pendingFinish != nil && !saving }
     private var key: String?
-    @Published private(set) var hasSavedView = false
+    @Published private(set) var savedAreas: [WatchArea] = []
+    var hasSavedView: Bool { !savedAreas.isEmpty }
     @Published private(set) var checkingStandbyAccess = false
     @Published private(set) var standbyCameraDenied = false
     private let camera: CameraSource
@@ -444,7 +430,6 @@ import CouchWatch
         minutes = Self.durations.contains(savedMinutes) ? savedMinutes : 180
         // Older versions saved a pending end time before the user started.
         defaults.removeObject(forKey: "pendingStopAt")
-        currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
         saveExitPhotos = defaults.object(forKey: "saveExitPhotos") as? Bool ?? true
         alerts = defaults.data(forKey: "alertPreferences").flatMap {
             try? JSONDecoder().decode(AlertPreferences.self, from: $0)
@@ -452,7 +437,7 @@ import CouchWatch
         dogName = defaults.string(forKey: "dogName") ?? ""
         detectionID = (defaults.object(forKey: "trackCouchVisits") as? Bool ?? true) ? UUID() : nil
         if let layout = layouts.lastLayout() {
-            hasSavedView = true
+            savedAreas = layout.areas
             applyLayout(layout)
             selectedArea = areas[0].id
         }
@@ -625,7 +610,7 @@ import CouchWatch
     private func savePreparedAreas() {
         if let key, WatchArea.valid(areas) {
             layouts.save(areas, for: key)
-            hasSavedView = true
+            savedAreas = areas
         }
     }
 
@@ -752,13 +737,13 @@ import CouchWatch
         lastUpdate = .now
         if key == nil {
             diagnostic(.camera, "First frame received · \(frame.image.width)×\(frame.image.height)")
-            diagnostic(.tracking, trackingEnabled ? "Checking every \(detectionInterval.rawValue)s" : "Tracking off")
+            diagnostic(.tracking, trackingEnabled ? "Automatic checks" : "Tracking off")
             let name = "seat.\(frame.cameraID).\(frame.image.width)x\(frame.image.height)"
             key = name
             if let grant = standby {
                 guard grant.cameraKey == name, grant.pairing == nil || grant.pairing == remote.access?.pairing?.id else {
                     stop()
-                    hasSavedView = false
+                    savedAreas = []
                     error = "The camera or resolution changed. Prepare the camera again to check the areas."
                     return
                 }
@@ -794,19 +779,22 @@ import CouchWatch
             audio?.remember(frame)
         }
         guard let detectionID, frame.detectionID == detectionID, var result = frame.detection else { return }
-        let match = result.selectDog(in: areas, tracker: tracker)
+        let match = result.selectDog(in: areas, tracker: tracker, trackedBox: frame.trackedBox)
         var frame = frame
         frame.detection = result
         if phase == .armed { energy.recordCheck(failed: result.failed) }
         let area = match.area, evidence = match.evidence
-        var sample = VisitObservation(detection: result, date: frame.time, sighting: sighting)
+        var sample = VisitObservation(detection: result, date: frame.time, interval: frame.interval, sighting: sighting)
         let location = sample.assess(match, in: areas)
         guard phase == .armed, session != nil else {
             latest = sample
             diagnostic(.tracking, location + result.summary)
             return
         }
-        session?.recordLocation(evidence, at: frame.time, interval: detectionInterval)
+        // Outside sightings always return to the search cadence, even
+        // when this was the first recognition after a long quiet period.
+        session?.recordLocation(evidence, at: frame.time, interval: .two)
+        tracker?.interval = frame.interval
         guard let session else { return }
         if let index = allSessions.firstIndex(where: { $0.id == session.id }),
            allSessions[index].outside != session.outside {
@@ -821,11 +809,18 @@ import CouchWatch
         } ?? []
         let current = tracker?.current
         presence.observe(frame, areas: session.areas, matched: area, visit: current)
-        if let current, current.area.id == area?.id { camera.follow(frame) }
-        else if previous != current?.id { camera.follow(nil) }
-        let progress = sample.updateProgress(tracker, area: area, interval: detectionInterval,
+        let progress = sample.updateProgress(tracker, area: area,
                                              previousVisit: previous, previousExitChecks: previousExit?.checks,
                                              visual: visual)
+        // Start on the first selected dog. On misses only pass back a box
+        // validated against the original visit, never a raw prediction.
+        frame.trackedBox = sample.trackedBox
+        let supported = current != nil && (current?.area.id == area?.id || sample.trackedBox != nil)
+        // Keep searching near a first sighting for its short recheck
+        // window. Confirmation still needs two real recognitions.
+        let following = result.box != nil || current != nil || sample.sighting != nil
+        camera.follow(following ? frame : nil, confirmed: supported)
+        if !supported { sample.interval = .two }
         latest = sample
         diagnostic(.tracking, location + progress + result.summary)
         if !changes.isEmpty {
@@ -925,7 +920,7 @@ import CouchWatch
             allSessions.insert(watch, at: 0)
         }
         nextHeartbeat = .now + .seconds(30)
-        tracker = AreaTracker(session: watch, interval: detectionInterval)
+        tracker = AreaTracker(session: watch, interval: .two)
         // Each run gets a new control token even when resuming the same history.
         watchID = UUID().uuidString
         diagnostic(.camera, "Watch started · " + elapsed(Double(watchTimer.remaining())))
@@ -1090,7 +1085,6 @@ import CouchWatch
         detectBarks = defaults.bool(forKey: "detectBarks")
         detectWhimpersAndHowls = defaults.bool(forKey: "detectWhimpersAndHowls")
         applyTracking(defaults.object(forKey: "trackCouchVisits") as? Bool ?? true)
-        currentInterval = DetectionInterval(rawValue: defaults.integer(forKey: "detectionIntervalSeconds")) ?? .two
     }
 
     // Only the original successful save can enter standby. A retry or revoke
@@ -1198,7 +1192,7 @@ import CouchWatch
     private var energy = WatchEnergy()
 
     private func sampleEnergy() {
-        let vision = trackingEnabled ? "\(detectionInterval.rawValue)s + crops" : "off"
+        let vision = trackingEnabled ? "automatic + crops" : "off"
         let mode = "Vision \(vision) · Sound \(soundListening ? "on" : "off") · Live \(remote.live == nil ? "off" : "on")"
         if let report = energy.update(mode: mode) { diagnostic(.energy, report) }
     }

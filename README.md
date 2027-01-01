@@ -29,9 +29,9 @@ Downloads can continue while monitoring. CouchWatch blocks update restarts durin
 
 ## Settings
 
-Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Monitoring continues while Settings is open. Return to Camera to see the live preview. General includes your dog’s name, appearance, Dock visibility, display settings and talk volume. Monitoring includes visit tracking, the check interval, sound detection, iPhone notifications and saved media.
+Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Monitoring continues while Settings is open. Return to Camera to see the live preview. General includes your dog’s name, appearance, Dock visibility, display settings and talk volume. Monitoring includes automatic visit tracking, sound detection, iPhone notifications and saved media.
 
-![General and Monitoring settings side by side, with theme previews, detection intervals and iPhone alerts](docs/images/settings.png)
+![General and Monitoring settings side by side, with theme previews, detection settings and iPhone alerts](docs/images/settings.png)
 
 ## Prepare a watch
 
@@ -39,10 +39,10 @@ Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Mon
 
 1. In **Camera**, select **Prepare camera** and allow camera access. If either sound detector is enabled, the Mac checks microphone permission next.
 2. Position the Mac. With **Track visits** on, drag corners or edges to fit the couch. Choose **Add area** to place another outline, then name and color it. Choose the Mac preview orientation during preparation. It stays fixed during the session and does not affect the iPhone view or saved photos.
-3. Choose a check interval from 2 to 30 seconds and turn on the sounds you want to detect. Setup and **Settings** share the same tracking and sound preferences. Both sound detectors default to off. Changes persist even if you cancel setup.
+3. Leave **Track visits** on for automatic checks and turn on the sounds you want to detect. Setup and **Settings** share the same tracking and sound preferences. Both sound detectors default to off. Changes persist even if you cancel setup.
 4. CouchWatch saves area layouts per camera and resolution. Choose **Save and return to standby** to finish setup, **Start monitoring** to begin now or **Cancel** to discard changes to the view.
 
-With a saved view, **Camera** opens in standby. The camera and microphone are off. Adjust detection here and choose **Start monitoring** on either device. Use **Edit camera view** to move an outline or check the framing. If the camera or resolution changes, CouchWatch stops startup and asks you to review the areas.
+With a saved view, **Camera** opens in standby. The camera and microphone are off. Hover over **Track visits** or its switch to see the saved layout, area names and how tracking works. A filled camera icon indicates a setup preview. During an active session, the **Camera** tab shows a small monochrome **LIVE** badge below the camera icon while the Mac receives fresh frames. Adjust detection here and choose **Start monitoring** on either device. Use **Edit camera view** to move an outline or check the framing. If the camera or resolution changes, CouchWatch stops startup and asks you to review the areas.
 
 Standby has no deadline. You can close Safari while you wait. On the Mac or iPhone, choose **Start monitoring** or **Start camera**, pick a duration or use **Until…** for a Warsaw time within the next six hours, then press **Start**. The timer begins when the Mac accepts the start, including camera warm-up. Canceling the picker leaves the session unstarted. The last fixed duration confirmed on the Mac is suggested on both devices. An iPhone choice applies only to that session.
 
@@ -50,7 +50,9 @@ To stop waiting for the phone, choose **End standby** from the Mac paw menu. Use
 
 By default, CouchWatch lets macOS dim, lock and turn off the display while monitoring continues. **Keep display awake** in camera setup or **Settings → General → Mac preferences** prevents idle display sleep during sessions started on this Mac. Pausing or ending a session releases the display. Starting or resuming from the phone never requests a lit display.
 
-While monitoring, the Mac preview shows how often it scans. A dashed green box means a recognized dog is in a marked area. Yellow means the dog is outside. A dashed blue box labeled **Tracking shape** shows where the camera still sees the shape of a previously recognized dog. The box updates at the selected check interval.
+CouchWatch adjusts the timing automatically. It searches every two seconds. From the first sighting and during movement, it follows the dog on preview frames (up to 10 per second) and runs recognition about twice a second. After five quiet seconds it returns to two-second checks. During a confirmed visit the gap grows to 10 seconds after two minutes of stillness and 20 seconds after five minutes. A small grayscale comparison around the dog continues at least twice a second while resting so movement can trigger an earlier check. These are target rates and can vary with Mac performance.
+
+In the Mac preview, a dashed green box means a recognized dog is in a marked area. Yellow means the dog is outside. A dashed blue box labeled **Tracking shape** shows where the camera still sees the shape of a previously recognized dog. The box updates on recognition checks. The sidebar shows when checks have slowed for a resting dog.
 
 Turn off **Track visits** for camera access without image recognition. Sound detection works independently. Leave the Mac on power with the lid open. While waiting for your paired iPhone, standby requests that macOS prevent idle system sleep. It cannot wake a sleeping Mac. Test remote startup with the screen locked before leaving home.
 
@@ -58,7 +60,7 @@ Turn off **Track visits** for camera access without image recognition. Sound det
 
 1. Connect the Mac and iPhone to [Tailscale](https://tailscale.com/) with the same account. On the Mac choose **Set up iPhone → Start connection**. Follow any HTTPS approval prompt.
 2. Scan the QR code in Safari. The QR pairs that browser automatically. Alternatively, open the plain dashboard address and enter the eight-digit code. Choose **Done** on the Mac.
-3. Bookmark the clean address after pairing or use **Share → Add to Home Screen**. A green dot on the Mac means the dashboard recently checked in. The chain badge means the pairing is saved.
+3. Bookmark the clean address after pairing or use **Share → Add to Home Screen**. A green dot on the Mac’s iPhone button means the dashboard recently checked in. The chain badge means the pairing is saved.
 
 The bookmark opens the dashboard. The browser cookie proves the pairing. Use the same Safari profile to reconnect. If the Home Screen app uses a separate cookie store, pair there once. Pairing another browser replaces the previous one. **Resume connection when CouchWatch opens** is selected by default for new managed pairings. With a saved camera view and camera permission, reconnecting restores standby for the same pairing. A replacement browser needs fresh approval. Enable standby for it from the Mac paw menu or save the view again.
 
@@ -84,7 +86,7 @@ For manual setup, check `tailscale serve status` first and use the command shown
 
 The **Camera** sidebar and the **Activity** and **Settings** headers share the same session controls. **Pause** turns off the camera, microphone and live stream. **Resume** continues the session with its original deadline. **End session** finishes it. You can also use the paw menu or your paired iPhone. You can always pause and resume on the Mac without a paired phone.
 
-On the Mac, open **Settings → Monitoring** to adjust detection during a session. On the iPhone, expand **Monitoring settings** below the session controls. Both panels show **Track visits**, a check interval picker, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses. Standby carries them into the next session without changing Mac defaults. Tap the status icon or **Listening** at the top of the dashboard for details.
+On the Mac, open **Settings → Monitoring** to adjust detection during a session. On the iPhone, expand **Monitoring settings** below the session controls. Both panels show **Track visits**, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses. Standby carries them into the next session without changing Mac defaults. Tap the status icon or **Listening** at the top of the dashboard for details.
 
 ### Ending a session
 
@@ -114,7 +116,7 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | Pause | Closes the stream, camera and microphone while keeping the session open until its deadline. |
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
 | End session | Saves an active or paused session and returns to standby. |
-| Track visits | Turn tracking on or off. With tracking on, select a check interval from 2 to 30 seconds. |
+| Track visits | Turn automatic visit tracking on or off. |
 | Sound detection | Change barking and whimpering/howling independently. Enabling either requires existing Mac microphone permission. The phone cannot grant permission or prompt the Mac. |
 | +30 min | Extends a locally started watch within the six-hour limit. |
 
@@ -142,9 +144,9 @@ Open **Activity** on the Mac or phone. The picker shows **Current session** whil
 
 - A direct move connects two areas. A walking dog marks a gap between visits. **Other place** means a dog was visible outside the marked areas. **Not detected** includes inconclusive checks and time with tracking off.
 - Apple Vision checks individual frames and tries closer views when recognition is uncertain. A visit starts after two consecutive checks recognize a dog with at least 55% confidence and at least half its box inside the area. Time counts from the first of those checks. If your dog is already curled up and unrecognizable when monitoring starts, that earlier time stays **Not detected**.
-- If two dogs are visible, either can count toward the same visit. CouchWatch shows one box and records one visit at a time. If dogs occupy different areas, it stays with the current visit or pending entry while that area still has a recognized dog. Otherwise it chooses the strongest detection in a marked area. It can’t tell dogs apart, even when you’ve set a name. If Vision sees only one dog, only that detection counts.
-- **Likely still on the couch** means the shape still matches a confirmed sighting. The same visit continues even if your dog is motionless. A shape alone can’t start a visit or trigger an arrival alert. Moving the camera, low contrast, changing light or a similar-looking cushion can affect the estimate.
-- Three consecutive checks showing the dog elsewhere or the marked area back to its known empty appearance confirm departure. A move to another area waits for that departure confirmation so visits never overlap. CouchWatch learns the empty view only after seeing the dog clear of the area on three checks. If evidence stays inconclusive, the visit ends at the last supported sighting without a confirmed exit. Pausing, stopping or turning off tracking clears the visual references from memory.
+- If two dogs are visible, either can count toward the same visit. CouchWatch shows one box and records one visit at a time. If dogs occupy different areas, it stays with the current visit or pending entry while that area still has a recognized dog. Within that area it prefers the dog closest to the tracked position by box overlap. Otherwise it chooses the strongest detection in a marked area. It can’t tell dogs apart, even when you’ve set a name. If Vision sees only one dog, only that detection counts.
+- **Likely still on the couch** means the shape still matches a confirmed sighting. CouchWatch follows changes in position and shape between checks. It compares the new box with the coat and background from a recognized frame, allowing for a turn or a change in posture. The same visit can continue through a nap. A shape alone can’t start a visit or trigger an arrival alert. Moving the camera, low contrast, changing light or a similar-looking cushion can affect the estimate.
+- Departure takes at least three consistent checks over about four seconds, showing the dog elsewhere or the marked area back to its known empty appearance. A move to another area waits for that departure confirmation so visits never overlap. CouchWatch learns the empty view only after seeing the dog clear of the area on three checks. If evidence stays inconclusive, the visit ends at the last supported sighting without a confirmed exit. Pausing, stopping or turning off tracking clears the visual references from memory.
 - **Sounds** groups nearby detections of the same kind into episodes. The waveform marks barking, curved lines mark whimpering and a moon marks howling. On either device, select a marker below the visit bar to review an episode. A number groups nearby markers. Tap or click again to cycle through them. On iPhone, tapping a marker opens the list and scrolls to the selected episode. Tap a row with a play icon to hear its clip. If tracking is enabled, barking can also save a photo when a dog is visible.
 - Both sound detectors start off. **Save sound clips** defaults on and stores up to five seconds per detected episode when sound detection is enabled. Clips can include conversations or other room sounds. Recognition can be wrong and does not establish distress.
 
@@ -191,7 +193,7 @@ In a debug build choose **Developer → Preview iPhone Dashboard** (⌥⌘P) for
 ### Where to make changes
 
 - `Sources/CouchWatch` contains visit tracking, session history and timeline calculations.
-- In `Sources/CouchWatchApp`, `Monitor` coordinates a watch. `SessionAudio` handles sound episodes, `AreaLayoutStore` saves camera layouts and `VisitObservation` turns detection results into Mac and iPhone status updates.
+- In `Sources/CouchWatchApp`, `Monitor` coordinates a watch. `SessionAudio` handles sound episodes, `AreaLayoutStore` saves camera layouts and `VisitObservation` turns detection results into Mac and iPhone status updates. `DetectionSchedule` times recognition, `DogFollower` follows a selected dog between checks and `VisitPresence` verifies visual evidence against a confirmed sighting.
 - `Remote` manages the connection, pairing and live stream. `DashboardActions` handles authenticated commands, `DashboardContent` produces status and media responses, and `DashboardAssets` serves the same web files in the app and developer preview.
 - In `Resources/Web`, `app.js` connects the dashboard to the Mac. `activity.js`, `player.js` and `alerts.js` manage history, playback and notifications. `talk.js` uses MediaRecorder for short voice messages and decodes them offline on release. When adding a dashboard script, include it in `index.html`, `DashboardAssets.scripts` and `scripts/build-app`.
 

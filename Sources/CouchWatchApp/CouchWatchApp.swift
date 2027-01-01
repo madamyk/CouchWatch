@@ -174,29 +174,10 @@ struct DashboardNavigation {
     }
 }
 
-private struct LiveCameraDot: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Circle().fill(.green)
-            .overlay(Circle().stroke(.black.opacity(0.55), lineWidth: 1))
-            .frame(width: 8, height: 8)
-            .background {
-                if !reduceMotion {
-                    Circle().fill(.green.opacity(0.35))
-                        .phaseAnimator([false, true]) { halo, expanded in
-                            halo.scaleEffect(expanded ? 2 : 1).opacity(expanded ? 0 : 1)
-                        } animation: { expanded in
-                            expanded ? .easeOut(duration: 2) : nil
-                        }
-                }
-            }
-    }
-}
-
 struct Dashboard: View {
     @EnvironmentObject private var updates: SoftwareUpdates
     @Environment(\.dogPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var monitor: Monitor
     @Binding var navigation: DashboardNavigation
     @State private var selected: String?
@@ -392,26 +373,45 @@ struct Dashboard: View {
     }
 
     private func tabLabel(_ page: DashboardPage) -> some View {
-        let live = page == .camera && monitor.fresh
+        let cameraOn = page == .camera && monitor.fresh
+        let live = cameraOn && monitor.phase == .armed
         let ready = page == .settings ? updates.readyVersion : nil
-        let status = live ? "Camera live" : ready.map { "Update to v\($0) ready to install" } ?? ""
-        return Label(page.rawValue, systemImage: page.icon)
-            .overlay(alignment: .trailing) {
-                if live {
-                    LiveCameraDot()
-                        .offset(x: 12, y: -3)
-                        .accessibilityHidden(true)
-                } else if ready != nil {
-                    Circle().fill(palette.fill)
-                        .overlay(Circle().stroke(palette.onFill.opacity(0.85), lineWidth: 1.5))
-                        .frame(width: 7, height: 7)
-                        .offset(x: 12, y: -3)
-                        .accessibilityHidden(true)
+        let status = cameraOn ? (live ? "Camera live" : "Camera preview") :
+            ready.map { "Update to v\($0) ready to install" } ?? ""
+        return HStack(spacing: 6) {
+            if page == .camera {
+                VStack(spacing: 2) {
+                    Image(systemName: cameraOn && !live ? "video.fill" : page.icon)
+                        // Center the icon when the 9 pt badge and 2 pt gap are hidden.
+                        .offset(y: live ? 0 : 5.5)
+                    Text("LIVE")
+                        .font(.system(size: 6, weight: .heavy))
+                        .tracking(0.2)
+                        .blendMode(.destinationOut)
+                        .padding(.horizontal, 2)
+                        .padding(.vertical, 0.5)
+                        .background(.foreground.opacity(0.72), in: RoundedRectangle(cornerRadius: 2))
+                        .compositingGroup()
+                        .scaleEffect(live ? 1 : 0.8, anchor: .bottom)
+                        .opacity(live ? 1 : 0)
                 }
+                .fixedSize()
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: live)
+                .accessibilityHidden(true)
+                Text(page.rawValue)
+            } else {
+                Label(page.rawValue, systemImage: page.icon)
             }
-            .padding(.trailing, status.isEmpty ? 0 : 12)
-            .accessibilityValue(status)
-            .help(page.rawValue + " (" + page.shortcut + ")" + (status.isEmpty ? "" : " · " + status))
+            if ready != nil {
+                Circle().fill(palette.fill)
+                    .overlay(Circle().stroke(palette.onFill.opacity(0.85), lineWidth: 1.5))
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(status)
+        .help(page.rawValue + " (" + page.shortcut + ")" + (status.isEmpty ? "" : " · " + status))
     }
 
     private var header: some View {

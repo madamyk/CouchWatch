@@ -20,9 +20,13 @@ final class SimulatedCamera: CameraSource {
         self.receive = receive
     }
     func setTracking(_ schedule: DetectionSchedule) { self.schedule = schedule }
-    func restartChecks() { schedule = DetectionSchedule(id: id, interval: schedule.interval) }
+    func restartChecks() { schedule = DetectionSchedule(id: id) }
     func stream(to view: LiveCapture?) {}
-    func follow(_ frame: Frame?) {}
+    private(set) var followed: CGRect?
+    func follow(_ frame: Frame?, confirmed: Bool) {
+        followed = frame?.detection?.box ?? frame?.trackedBox
+        schedule.update(following: followed != nil, confirmed: confirmed)
+    }
     func stop() { receive = nil }
 
     @MainActor func preparePreview(_ monitor: Monitor) async throws {
@@ -47,40 +51,39 @@ final class SimulatedCamera: CameraSource {
 }
 
 final class TrackingTests: XCTestCase {
-    @MainActor func testOneMinuteWatchCanConfirmVisitAtEveryCheckInterval() async throws {
-        for interval in DetectionInterval.allCases {
-            let suite = UUID().uuidString
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let camera = SimulatedCamera()
-            let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
-            defer { monitor.stop() }
-            monitor.minutes = 1
-            monitor.detectionInterval = interval
-            try await camera.preparePreview(monitor)
-            let image = try XCTUnwrap(monitor.image)
-            monitor.areas[0].seat = Seat(rect: CGRect(x: 0.3, y: 0.3, width: 0.5, height: 0.5))
-            let clock = ContinuousClock.now
-            XCTAssertNotNil(camera.schedule.take(at: clock))
-            await monitor.arm()
-            XCTAssertNotNil(camera.schedule.take(at: clock), "Preview must not delay the first check")
-            XCTAssertTrue(monitor.endAndReturnToStandby())
-            await monitor.startOnMac(.minutes(1))
-            for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
-            let ready = clock + .seconds(3)
-            let first = try XCTUnwrap(camera.schedule.take(at: ready))
-            let time = Date()
-            await camera.send(image, at: time, detection: first)
-            XCTAssertEqual(monitor.sighting?.checks, 1)
-            let next = ready + .seconds(interval.rawValue)
-            XCTAssertLessThan(next, clock + .seconds(60))
-            XCTAssertNil(camera.schedule.take(at: next - .milliseconds(1)))
-            let second = try XCTUnwrap(camera.schedule.take(at: next))
-            await camera.send(image, at: time.addingTimeInterval(Double(interval.rawValue)), detection: second)
-            let visit = try XCTUnwrap(monitor.visits.first)
-            XCTAssertEqual(visit.start.timeIntervalSince(time), 0, accuracy: 0.000001)
-            XCTAssertEqual(monitor.sessions.first { $0.id == visit.session }?.start, time)
-        }
+    @MainActor func testOneMinuteWatchChecksImmediatelyThenAcceleratesOnFirstDog() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(30, forKey: "detectionIntervalSeconds") // legacy preference is ignored
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        defer { monitor.stop() }
+        monitor.minutes = 1
+        try await camera.preparePreview(monitor)
+        let image = try XCTUnwrap(monitor.image)
+        monitor.areas[0].seat = Seat(rect: CGRect(x: 0.3, y: 0.3, width: 0.5, height: 0.5))
+        let clock = ContinuousClock.now
+        XCTAssertNotNil(camera.schedule.take(at: clock))
+        await monitor.arm()
+        XCTAssertNotNil(camera.schedule.take(at: clock), "Preview must not delay the first check")
+        XCTAssertTrue(monitor.endAndReturnToStandby())
+        await monitor.startOnMac(.minutes(1))
+        for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let ready = clock + .seconds(3)
+        let first = try XCTUnwrap(camera.schedule.take(at: ready))
+        let time = Date()
+        await camera.send(image, at: time, detection: first)
+        XCTAssertEqual(monitor.sighting?.checks, 1)
+        XCTAssertNotNil(camera.followed)
+        let next = ready + .milliseconds(500)
+        XCTAssertLessThan(next, clock + .seconds(60))
+        XCTAssertNil(camera.schedule.take(at: next - .milliseconds(1)))
+        let second = try XCTUnwrap(camera.schedule.take(at: next))
+        await camera.send(image, at: time.addingTimeInterval(0.5), detection: second)
+        let visit = try XCTUnwrap(monitor.visits.first)
+        XCTAssertEqual(visit.start.timeIntervalSince(time), 0, accuracy: 0.000001)
+        XCTAssertEqual(monitor.sessions.first { $0.id == visit.session }?.start, time)
     }
 
     @MainActor func testDebugLogKeepsOnlyLatestEventsAndClears() {
@@ -256,6 +259,23 @@ final class TrackingTests: XCTestCase {
         }
         XCTAssertTrue(failed.failed)
         XCTAssertNil(failed.box)
+    }
+
+    func testCloseUpUsesMovingBoxEvenAfterOldRecognitionExpires() throws {
+        let image = try XCTUnwrap(CGContext(data: nil, width: 1280, height: 720, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)?.makeImage())
+        let detector = DogDetector()
+        let start = ContinuousClock.now
+        let box = CGRect(x: 0.1, y: 0.35, width: 0.1, height: 0.2)
+        _ = detector.refine(image, full: DogDetection(box: box, summary: "Dog"), at: start) { _ in .evaluate([]) }
+        let moved = CGRect(x: 0.53, y: 0.45, width: 0.26, height: 0.12)
+        for t in [1, 21] {
+            let result = detector.refine(image, full: .evaluate([]), at: start + .seconds(t), trackedBox: moved) { crop in
+                XCTAssertEqual(crop.width, 612)
+                return DogDetection(box: CGRect(x: 0.25, y: 0.35, width: 0.5, height: 0.3), summary: "Dog")
+            }
+            XCTAssertEqual(try XCTUnwrap(result.box).midX, moved.midX, accuracy: 0.001)
+        }
     }
 
     func testRecheckUsesNewEvidenceAndExpiresWithoutRefreshingOnMisses() throws {
@@ -453,7 +473,6 @@ final class TrackingTests: XCTestCase {
         try await camera.preparePreview(first)
         first.areas[0].name = "  Sofa  "
         first.minutes = 30
-        first.detectionInterval = .ten
         first.trackingEnabled = false
         let end = Date().addingTimeInterval(3600)
         defaults.set(end, forKey: "pendingStopAt")
@@ -462,7 +481,6 @@ final class TrackingTests: XCTestCase {
 
         let second = try newMonitor()
         XCTAssertEqual(second.minutes, 30)
-        XCTAssertEqual(second.detectionInterval, .ten)
         XCTAssertFalse(second.trackingEnabled)
         XCTAssertNil(second.standby?.limit)
         XCTAssertNil(defaults.object(forKey: "pendingStopAt"))
@@ -570,21 +588,30 @@ final class TrackingTests: XCTestCase {
         var off = DetectionSchedule(id: nil)
         for seconds in 0...20 { XCTAssertNil(off.take(at: now + .seconds(seconds))) }
         let id = UUID()
-        for interval in DetectionInterval.allCases {
-            var on = DetectionSchedule(id: id, interval: interval)
-            let next = now + .seconds(interval.rawValue)
-            XCTAssertEqual(on.take(at: now), id)
-            XCTAssertNil(on.take(at: next - .milliseconds(1)))
-            XCTAssertEqual(on.take(at: next), id)
-            XCTAssertNil(on.take(at: next))
-        }
-        var changing = DetectionSchedule(id: id, interval: .ten)
-        XCTAssertEqual(changing.take(at: now), id)
-        changing.interval = .five
-        XCTAssertEqual(changing.take(at: now + .seconds(5)), id)
-        changing.interval = .thirty
-        XCTAssertNil(changing.take(at: now + .seconds(10)))
-        XCTAssertEqual(changing.take(at: now + .seconds(35)), id)
+        var on = DetectionSchedule(id: id)
+        XCTAssertEqual(on.take(at: now), id)
+        XCTAssertNil(on.take(at: now + .milliseconds(1999)))
+        XCTAssertEqual(on.take(at: now + .seconds(2)), id)
+        on.update(following: true, confirmed: false)
+        XCTAssertNil(on.take(at: now + .milliseconds(2499)))
+        XCTAssertEqual(on.take(at: now + .milliseconds(2500)), id)
+        XCTAssertEqual(on.take(at: now + .seconds(150)), id)
+        XCTAssertEqual(on.interval, .two, "No confirmed visit")
+        on.update(following: true, confirmed: true)
+        XCTAssertEqual(on.take(at: now + .seconds(152)), id)
+        XCTAssertEqual(on.interval, .two, "Time outside the area cannot establish rest")
+        XCTAssertEqual(on.take(at: now + .seconds(270)), id)
+        XCTAssertEqual(on.interval, .ten)
+        XCTAssertNil(on.take(at: now + .seconds(279)))
+        XCTAssertEqual(on.take(at: now + .seconds(450)), id)
+        XCTAssertEqual(on.interval, .twenty)
+        XCTAssertNil(on.take(at: now + .seconds(469)))
+        on.moved(at: now + .seconds(469))
+        XCTAssertEqual(on.take(at: now + .seconds(469)), id)
+        XCTAssertTrue(on.fast)
+        XCTAssertEqual(on.interval, .two)
+        on.update(following: false, confirmed: false)
+        XCTAssertFalse(on.fast)
     }
 
     @MainActor func testPhoneTrackingIsLimitedToOneWatch() async throws {
@@ -594,8 +621,7 @@ final class TrackingTests: XCTestCase {
         let camera = SimulatedCamera()
         let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
         defer { monitor.stop() }
-        monitor.detectionInterval = .ten
-        monitor.setSessionTracking(nil)
+        monitor.setSessionTracking(false)
         XCTAssertTrue(monitor.trackingEnabled)
         monitor.prepare()
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -604,18 +630,15 @@ final class TrackingTests: XCTestCase {
         await camera.send(image, detection: camera.id)
         await monitor.arm()
         let watchID = monitor.watchID
-        monitor.setSessionTracking(nil)
+        monitor.setSessionTracking(false)
         XCTAssertNil(camera.id)
         XCTAssertEqual(monitor.phase, .armed)
-        monitor.setSessionTracking(.fifteen)
+        monitor.setSessionTracking(true)
         XCTAssertNotNil(camera.id)
-        XCTAssertEqual(camera.schedule.interval, .fifteen)
-        XCTAssertEqual(defaults.integer(forKey: "detectionIntervalSeconds"), 10)
         XCTAssertEqual(monitor.watchID, watchID)
-        monitor.setSessionTracking(nil)
+        monitor.setSessionTracking(false)
         monitor.stop()
         XCTAssertTrue(monitor.trackingEnabled)
-        XCTAssertEqual(monitor.detectionInterval, .ten)
     }
 
     @MainActor func testSaveExitPhotosPersists() throws {
@@ -639,7 +662,6 @@ final class TrackingTests: XCTestCase {
         let monitor = Monitor(defaults: defaults, history: history, camera: camera)
         defer { monitor.stop() }
         XCTAssertTrue(monitor.trackingEnabled)
-        XCTAssertEqual(monitor.detectionInterval, .two)
         monitor.dogName = "Francesco"
         monitor.trackingEnabled = false
         monitor.prepare()
@@ -672,13 +694,10 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(monitor.visits.count, 1)
         XCTAssertNil(monitor.visits.first?.end)
 
-        monitor.detectionInterval = .ten
-        XCTAssertEqual(camera.schedule.interval, .ten)
         XCTAssertEqual(camera.id, original)
         XCTAssertEqual(monitor.watchID, session)
         XCTAssertNil(monitor.visits.first?.end)
         monitor.trackingEnabled = false
-        monitor.detectionInterval = .five
         XCTAssertNil(camera.id)
         XCTAssertNil(monitor.dog)
         XCTAssertEqual(monitor.visits.first?.reason, .trackingOff)
@@ -688,7 +707,6 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(monitor.watchID, session)
         XCTAssertEqual(monitor.observation, "Camera only · Tracking off")
         monitor.trackingEnabled = true
-        XCTAssertEqual(camera.schedule.interval, .five)
         XCTAssertNotEqual(camera.id, original)
         await camera.send(image, detection: original)
         XCTAssertNil(monitor.dog)
@@ -699,7 +717,6 @@ final class TrackingTests: XCTestCase {
 
         let reopened = Monitor(defaults: defaults, history: history, camera: SimulatedCamera())
         XCTAssertFalse(reopened.trackingEnabled)
-        XCTAssertEqual(reopened.detectionInterval, .five)
         XCTAssertEqual(reopened.dogName, "Francesco")
         XCTAssertEqual(reopened.visits.count, 1)
         XCTAssertEqual(reopened.visits.first?.reason, .trackingOff)

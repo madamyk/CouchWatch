@@ -166,7 +166,7 @@ function renderDuration() {
   if (end != null) {
     const day = warsawDay.format(end * 1000) === warsawDay.format(status.now * 1000) ? 'today' : 'tomorrow';
     hint = 'Ends ' + day + ' at ' + minutesOnly(end) + ' · Warsaw time';
-    if (status.tracking && end - status.now <= status.interval) hint += ' · Too little time for two visit checks.';
+    if (status.tracking && end - status.now <= 2) hint += ' · There may be too little time to confirm a visit.';
   }
   if ($('endHint').textContent !== hint) $('endHint').textContent = hint;
 }
@@ -433,14 +433,6 @@ $('disarm').onclick = () => {
   return paused ? control('/standby/new', {'X-Standby':standby}) :
     control('/return-to-standby', {'X-Watch':watch});
 };
-const intervals = [2, 5, 10, 15, 30].map(seconds => {
-  const button = document.createElement('button');
-  button.textContent = seconds + 's';
-  button.setAttribute('aria-label', 'Every ' + seconds + ' seconds');
-  button.onclick = () => updateSetting('/tracking', {'X-Tracking':String(seconds)});
-  $('intervals').append(button);
-  return {button, seconds};
-});
 $('barkIcon').append(indicatorIcon('bark'));
 $('whimperIcon').append(indicatorIcon('whimper'));
 function renderSettings(data) {
@@ -448,12 +440,7 @@ function renderSettings(data) {
   if ($('trackingRow').hidden) return;
   $('tracking').disabled = updatingSettings;
   if (!updatingSettings) $('tracking').checked = data.tracking !== false;
-  $('intervals').hidden = data.tracking === false;
   $('trackingNote').hidden = data.tracking === false;
-  for (const {button, seconds} of intervals) {
-    button.disabled = updatingSettings;
-    button.setAttribute('aria-pressed', String(data.interval === seconds));
-  }
   $('permissionHint').hidden = !!data.microphoneAuthorized;
   for (const key of ['barks','whimpers']) {
     if (!updatingSettings) $(key).checked = !!data[key];
@@ -476,7 +463,7 @@ async function updateSetting(path, headers) {
     if (status) renderSettings(status);
   }
 }
-$('tracking').onchange = () => updateSetting('/tracking', {'X-Tracking':$('tracking').checked ? String(status.interval) : 'off'});
+$('tracking').onchange = () => updateSetting('/tracking', {'X-Tracking':$('tracking').checked ? 'on' : 'off'});
 for (const key of ['barks','whimpers']) {
   $(key).onchange = () => updateSetting('/sound-detection', {'X-Detector':key, 'X-Enabled':$(key).checked ? 'on' : 'off'});
 }

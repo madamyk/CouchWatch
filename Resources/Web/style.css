@@ -141,12 +141,11 @@ dialog {width:min(95%,800px);padding:12px}
 #durationPicker h3 {font-size:21px}
 /* Opening the dialog focuses its heading. Keep focus rings on keyboard controls. */
 #durationTitle:focus {outline:none}
-#durationMode,#intervals {background:var(--ink);border-radius:14px;padding:4px;gap:4px}
-#durationMode {margin:18px 0}
+#durationMode {background:var(--ink);border-radius:14px;padding:4px;gap:4px;margin:18px 0}
 #durationPicker button {margin:0}
-#durationMode button,#intervals button {min-height:44px;background:transparent;border-radius:10px}
-#durationMode button[aria-pressed=true],#intervals button[aria-pressed=true] {background:var(--surface);color:var(--accent)}
-#durationMode button:focus-visible,#intervals button:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+#durationMode button {min-height:44px;background:transparent;border-radius:10px}
+#durationMode button[aria-pressed=true] {background:var(--surface);color:var(--accent)}
+#durationMode button:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
 #presets {display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 #presets button {font-size:15px;padding:0 3px}
 #presets button[aria-pressed=true] {background:var(--fill);color:var(--on-fill)}
@@ -226,8 +225,6 @@ select {max-width:62%;font:inherit;font-size:16px;color:var(--accent);background
 .setting input:checked::after {transform:translateX(18px);box-shadow:0 1px 3px #0004,0 0 0 1px #0001}
 .setting input:disabled {opacity:.45;cursor:default}
 #trackingNote {display:block;font-size:12px;font-weight:450;margin-top:3px;color:var(--muted)}
-#intervals {display:grid;grid-template-columns:repeat(5,1fr);margin-top:6px}
-#intervals button {margin:0;padding:0;font-size:14px}
 #trackingRow h3 {font-size:14px;margin:16px 0 8px;letter-spacing:0}
 .detectors {background:var(--subtle);border-radius:12px;padding:2px 12px;font-size:14px;font-weight:500}
 .detectors .setting+.setting {border-top:1px solid var(--line)}

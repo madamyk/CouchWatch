@@ -60,13 +60,27 @@ struct DogDetection {
                     dogScore: best.label)
     }
 
-    // Prefer continuing a visit, then confirming a pending entry. Within each
-    // priority, keep Vision's strongest accepted dog. Never combine boxes.
-    mutating func selectDog(in areas: [WatchArea], tracker: AreaTracker?) -> WatchArea.Location {
+    // Keep the visit/entry area first. Within that area prefer the dog at
+    // the tracked position, falling back to recognition score on ties.
+    mutating func selectDog(in areas: [WatchArea], tracker: AreaTracker?, trackedBox: CGRect? = nil) -> WatchArea.Location {
         guard dogs.count > 1 else { return WatchArea.location(box, in: areas) }
         let matches = dogs.map { WatchArea.location($0.box, in: areas) }
-        let current = tracker?.current.flatMap { visit in matches.firstIndex { $0.area?.id == visit.area.id } }
-        let pending = tracker?.pendingEntry.flatMap { entry in matches.firstIndex { $0.area?.id == entry.area.id } }
+        func best(in area: WatchArea) -> Int? {
+            var index: Int?
+            var bestOverlap: CGFloat = 0
+            for i in dogs.indices where matches[i].area?.id == area.id {
+                if index == nil { index = i }
+                guard let trackedBox else { break }
+                let box = dogs[i].box
+                let common = trackedBox.intersection(box)
+                let shared = common.width * common.height
+                let overlap = shared / (box.width * box.height + trackedBox.width * trackedBox.height - shared)
+                if overlap > bestOverlap { index = i; bestOverlap = overlap }
+            }
+            return index
+        }
+        let current = tracker?.current.flatMap { best(in: $0.area) }
+        let pending = tracker?.pendingEntry.flatMap { best(in: $0.area) }
         let index = current ?? pending ?? matches.firstIndex { $0.area != nil } ?? 0
         dogs.swapAt(0, index)
         return matches[index]
@@ -88,13 +102,13 @@ final class DogDetector {
     private var triedCPU = false
     private var recent: (box: CGRect, time: ContinuousClock.Instant)?
 
-    func check(_ image: CGImage, buffer: CVPixelBuffer? = nil) -> DogDetection {
+    func check(_ image: CGImage, buffer: CVPixelBuffer? = nil, trackedBox: CGRect? = nil) -> DogDetection {
         let start = ContinuousClock.now
         let full = recognize {
             if let buffer { return VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up) }
             return VNImageRequestHandler(cgImage: image, orientation: .up)
         }
-        var result = refine(image, full: full, at: start) { crop in
+        var result = refine(image, full: full, at: start, trackedBox: trackedBox) { crop in
             recognize { VNImageRequestHandler(cgImage: crop, orientation: .up) }
         }
         if result.dogs.count == 1, let box = result.box {
@@ -108,11 +122,11 @@ final class DogDetector {
 
     // Remember coordinates only. Every positive result must come from the current frame.
     func refine(_ image: CGImage, full: DogDetection, at now: ContinuousClock.Instant,
-                detect: (CGImage) -> DogDetection) -> DogDetection {
+                trackedBox: CGRect? = nil, detect: (CGImage) -> DogDetection) -> DogDetection {
         if let last = recent, last.time.duration(to: now) > .seconds(15) { recent = nil }
         var result = full
         if full.needsCloseUp {
-            result = Self.searchCrops(image, after: full, previous: recent?.box, detect: detect)
+            result = Self.searchCrops(image, after: full, previous: trackedBox ?? recent?.box, detect: detect)
         }
         if let box = result.box { recent = (box, now) }
         return result
@@ -127,8 +141,11 @@ final class DogDetector {
         let length = max(width, height)
         var crops: [(name: String, rect: CGRect)] = []
         if let previous {
-            let side = max(192, ceil(2.5 * max(previous.width * width, previous.height * height)))
-            if side < min(width, height) * 0.85 {
+            let span = max(previous.width * width, previous.height * height)
+            // A dog stretched out across the couch can outgrow the usual
+            // close-up. Reduce the margin before giving up the local search.
+            let side = min(max(192, ceil(2.5 * span)), floor(min(width, height) * 0.85))
+            if side >= 192, side >= 1.25 * span {
                 let x = min(width - side, max(0, (previous.midX * width - side / 2).rounded()))
                 let y = min(height - side, max(0, (previous.midY * height - side / 2).rounded()))
                 crops.append(("Last position", CGRect(x: x, y: y, width: side, height: side)))

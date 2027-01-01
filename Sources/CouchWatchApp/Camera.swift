@@ -9,29 +9,10 @@ struct Frame {
     var detection: DogDetection?
     let detectionID: UUID?
     let cameraID: String
-    // Both are prepared on the capture queue, only on scheduled checks.
+    // A visual proposal alone never counts as a recognition.
+    var interval: DetectionInterval = .two
     var appearance: VisitImage?
     var trackedBox: CGRect?
-}
-
-// A new ID on each enable lets the UI discard results still in flight
-// when tracking was switched off, even if it has since been switched on.
-struct DetectionSchedule {
-    let id: UUID?
-    var interval: DetectionInterval
-    private var last: ContinuousClock.Instant?
-
-    init(id: UUID?, interval: DetectionInterval = .two) {
-        self.id = id
-        self.interval = interval
-    }
-
-    mutating func take(at now: ContinuousClock.Instant) -> UUID? {
-        guard let id else { return nil }
-        if let last, now < last + .seconds(interval.rawValue) { return nil }
-        last = now
-        return id
-    }
 }
 
 protocol CameraSource {
@@ -40,7 +21,7 @@ protocol CameraSource {
     func start(tracking schedule: DetectionSchedule, _ receive: @escaping (Result<Frame, Error>) -> Void)
     func setTracking(_ schedule: DetectionSchedule)
     func restartChecks()
-    func follow(_ frame: Frame?)
+    func follow(_ frame: Frame?, confirmed: Bool)
     func stream(to view: LiveCapture?)
     func stop()
 }
@@ -60,15 +41,23 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
     private var requested: UUID?
     private let context = CIContext(options: [.cacheIntermediates: false])
     private var detector: DogDetector?
-    private var motion: DogMotion?
+    private var follower = DogFollower()
     private weak var live: LiveCapture?
 
     func stream(to view: LiveCapture?) {
         queue.async { self.live = view }
     }
 
-    func follow(_ frame: Frame?) {
-        queue.async { self.motion = frame.flatMap { DogMotion(frame: $0) } }
+    func follow(_ frame: Frame?, confirmed: Bool) {
+        queue.async {
+            guard let frame else {
+                self.follower = DogFollower()
+                self.detection.update(following: false, confirmed: false)
+                return
+            }
+            guard frame.detectionID == self.detection.id else { return }
+            self.follower.accept(frame, confirmed: confirmed, schedule: &self.detection)
+        }
     }
 
     private var session: AVCaptureSession?
@@ -85,19 +74,16 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
 
     private func configureTracking(_ schedule: DetectionSchedule) {
         queue.async {
-            if self.detection.id == schedule.id {
-                self.detection.interval = schedule.interval
-            } else {
-                self.detection = schedule
-                self.detector = schedule.id == nil ? nil : DogDetector()
-                self.motion = nil
-            }
+            self.detection = schedule
+            self.detector = schedule.id == nil ? nil : DogDetector()
+            self.follower = DogFollower()
         }
     }
 
     func restartChecks() {
         queue.async {
-            self.detection = DetectionSchedule(id: self.detection.id, interval: self.detection.interval)
+            self.detection = DetectionSchedule(id: self.detection.id)
+            self.follower = DogFollower()
         }
     }
 
@@ -152,7 +138,7 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
                 self.live = nil
                 self.detection = DetectionSchedule(id: nil)
                 self.detector = nil
-                self.motion = nil
+                self.follower = DogFollower()
                 self.deliver = nil
                 self.output = nil
                 self.clock = nil
@@ -169,24 +155,19 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         nextFrame = now + .milliseconds(100)
         let timestamp = Date()
-        let detectionID = detection.take(at: now)
         let source = CIImage(cvPixelBuffer: buffer)
         guard let image = context.createCGImage(source, from: source.extent) else {
-            if detectionID != nil {
-                Task { @MainActor in diagnostic(.camera, "Skipped check · Could not render frame") }
-            }
             return
         }
-        let result = detectionID.flatMap { _ in
-            detector?.check(image, buffer: buffer)
-        }
-        var frame = Frame(image: image, time: timestamp, detection: result,
-                          detectionID: detectionID, cameraID: cameraID)
-        if let result, !result.failed {
-            frame.appearance = VisitImage(image)
-            if result.needsCloseUp, let motion {
-                frame.trackedBox = motion.position(in: image)
-                if frame.trackedBox == nil { self.motion = nil }
+        var frame = Frame(image: image, time: timestamp, detectionID: nil, cameraID: cameraID)
+        if let detector {
+            let appearance = follower.advance(image, at: now, schedule: &detection)
+            if let id = detection.take(at: now) {
+                let box = follower.position
+                let result = detector.check(image, buffer: buffer, trackedBox: box)
+                frame = Frame(image: image, time: timestamp, detection: result, detectionID: id,
+                              cameraID: cameraID, interval: detection.interval,
+                              appearance: appearance ?? VisitImage(image), trackedBox: box)
             }
         }
         deliver?(.success(frame))
@@ -208,6 +189,7 @@ final class DogMotion {
         guard let box = frame.detection?.box else { return nil }
         let observation = VNDetectedObjectObservation(boundingBox: Self.flip(box))
         request = VNTrackObjectRequest(detectedObjectObservation: observation)
+        request.trackingLevel = .fast
         seed = frame.image
     }
 
@@ -216,7 +198,7 @@ final class DogMotion {
     }
 
     func position(in image: CGImage) -> CGRect? {
-        // Defer both Vision calls until recognition actually misses.
+        // Initialize the sequence with the actual recognition frame.
         if let seed {
             self.seed = nil
             guard advance(seed) else { return nil }
@@ -229,7 +211,8 @@ final class DogMotion {
         do { try handler.perform([request], on: image, orientation: .up) }
         catch { return false }
         guard let next = request.results?.first as? VNDetectedObjectObservation,
-              next.confidence >= 0.6 else { return false }
+              next.confidence >= 0.6, !next.boundingBox.isEmpty,
+              CGRect(x: 0, y: 0, width: 1, height: 1).contains(next.boundingBox) else { return false }
         request.inputObservation = next
         return true
     }

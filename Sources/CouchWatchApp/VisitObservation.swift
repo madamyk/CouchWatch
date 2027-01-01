@@ -43,12 +43,13 @@ struct VisitObservation {
     var detection: DogDetection?
     private(set) var trackedBox: CGRect?
     var date: Date?
+    var interval: DetectionInterval = .two
     var sighting: Sighting?
     var assessment: DogObservation = .waiting
     var observedArea: String?
     var dogScore: Float? { detection?.box == nil ? nil : detection?.dogScore }
 
-    func previewBox(at now: Date, interval: DetectionInterval) -> CGRect? {
+    func previewBox(at now: Date) -> CGRect? {
         guard let date, now.timeIntervalSince(date) < Double(interval.rawValue) + 1 else { return nil }
         return detection?.box ?? trackedBox
     }
@@ -72,7 +73,7 @@ struct VisitObservation {
         return location
     }
 
-    mutating func updateProgress(_ tracker: AreaTracker?, area: WatchArea?, interval: DetectionInterval,
+    mutating func updateProgress(_ tracker: AreaTracker?, area: WatchArea?,
                                  previousVisit: UUID?, previousExitChecks: Int?, visual: VisitPresence.Match?) -> String {
         guard let result = detection, let date else { return "" }
         var progress = ""

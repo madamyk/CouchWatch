@@ -56,13 +56,15 @@ final class VisitPresenceTests: XCTestCase {
         XCTAssertNil(monitor.dog)
         XCTAssertNil(monitor.dogScore)
         XCTAssertEqual(monitor.latest.trackedBox, box)
-        XCTAssertEqual(monitor.latest.previewBox(at: start.addingTimeInterval(100), interval: .ten), box)
-        XCTAssertNil(monitor.latest.previewBox(at: start.addingTimeInterval(102), interval: .ten))
+        var quiet = monitor.latest
+        quiet.interval = .ten
+        XCTAssertEqual(quiet.previewBox(at: start.addingTimeInterval(100)), box)
+        XCTAssertNil(quiet.previewBox(at: start.addingTimeInterval(102)))
         XCTAssertEqual(monitor.phoneObservation.indicator, .likelyPresent)
         XCTAssertTrue(monitor.observation.contains("likely still on the couch"))
         await send(92, visible, dog(box))
         XCTAssertNil(monitor.latest.trackedBox)
-        XCTAssertEqual(monitor.latest.previewBox(at: start.addingTimeInterval(93), interval: .two), box)
+        XCTAssertEqual(monitor.latest.previewBox(at: start.addingTimeInterval(93)), box)
         XCTAssertEqual(monitor.phoneObservation.indicator, .confirmed)
         XCTAssertEqual(monitor.visits.map(\.id), [first.id])
         for t in stride(from: 94, through: 106, by: 2) { await send(t, empty, miss) }
@@ -171,6 +173,104 @@ final class VisitPresenceTests: XCTestCase {
         }
         presence.observe(try frame(box, dog(box)), areas: [.couch], matched: .couch, visit: visit)
         XCTAssertEqual(presence.match(try frame(nil, miss), visit: visit), .empty)
+    }
+
+    func testMovesLiesDownSleepsAndWakesWithoutAnotherRecognition() throws {
+        var schedule = DetectionSchedule(id: UUID())
+        var follower = DogFollower()
+        var tracker = Tracker()
+        var presence = VisitPresence()
+        let clock = ContinuousClock.now, start = Date()
+        let standing = CGRect(x: 0.26, y: 0.45, width: 0.17, height: 0.26)
+        let lying = CGRect(x: 0.49, y: 0.61, width: 0.26, height: 0.09)
+        let asleep = try scene(lying)
+        var first: UUID?
+        var checks: [Int] = []
+        func preview(_ tick: Int, _ image: CGImage, _ result: DogDetection) throws {
+            let time = clock + .milliseconds(100 * tick)
+            let current = follower.advance(image, at: time, schedule: &schedule)
+            guard let id = schedule.take(at: time) else { return }
+            checks.append(tick)
+            var frame = Frame(image: image, time: start.addingTimeInterval(Double(tick) / 10),
+                              detection: result, detectionID: id, cameraID: "test", interval: schedule.interval,
+                              appearance: current ?? VisitImage(image), trackedBox: follower.position)
+            let visual = presence.match(frame, visit: tracker.current)
+            tracker.interval = frame.interval
+            _ = tracker.sample(Seat().classify(result.box), at: frame.time, occupancy: visual?.occupancy) { Data([1]) }
+            presence.observe(frame, areas: [.couch], matched: result.box == nil ? nil : .couch, visit: tracker.current)
+            if tick == 5 { first = try XCTUnwrap(tracker.current?.id) }
+            if tick > 5 {
+                XCTAssertEqual(tracker.current?.id, first)
+                guard case .occupied(let box) = visual else {
+                    XCTFail("No support at tick \(tick) for \(String(describing: frame.trackedBox))")
+                    return
+                }
+                frame.trackedBox = box
+            }
+            follower.accept(frame, confirmed: tracker.current != nil, schedule: &schedule)
+        }
+
+        for tick in 0...5 { try preview(tick, scene(standing), dog(standing)) }
+        for tick in 6...25 {
+            let fraction = CGFloat(tick - 5) / 20
+            func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * fraction }
+            let pose = CGRect(x: mix(standing.minX, lying.minX), y: mix(standing.minY, lying.minY),
+                              width: mix(standing.width, lying.width), height: mix(standing.height, lying.height))
+            try preview(tick, scene(pose), miss)
+            let proposal = try XCTUnwrap(follower.position)
+            XCTAssertEqual(proposal.midX, pose.midX, accuracy: 0.04)
+            XCTAssertEqual(proposal.midY, pose.midY, accuracy: 0.04)
+        }
+        XCTAssertEqual(checks, [0,5,10,15,20,25])
+        XCTAssertEqual(try XCTUnwrap(follower.position).height, lying.height, accuracy: 0.025)
+        for tick in 26...3300 { try preview(tick, asleep, miss) }
+        XCTAssertEqual(schedule.interval, .twenty)
+        XCTAssertEqual(checks.last! - checks.dropLast().last!, 200)
+        let before = checks.count
+        let awake = try scene(lying.offsetBy(dx: -0.07, dy: -0.04))
+        for tick in 3301...3306 { try preview(tick, awake, miss) }
+        XCTAssertTrue(schedule.fast)
+        XCTAssertGreaterThan(checks.count, before)
+        XCTAssertEqual(tracker.current?.id, first)
+    }
+
+    func testSleepToFastTransitionAllowsRetryButCannotExtendAnEmptyVisit() throws {
+        var tracker = Tracker()
+        let start = Date()
+        func sample(_ second: Double, _ value: Evidence) -> Visit? {
+            tracker.sample(value, at: start.addingTimeInterval(second)) { Data() }
+        }
+        _ = sample(0, .on)
+        _ = sample(0.5, .on)
+        let id = try XCTUnwrap(tracker.current?.id)
+        tracker.interval = .twenty
+        _ = sample(2.5, .on)
+        tracker.interval = .two
+        for t in [22.5, 23, 23.5] { XCTAssertNil(sample(t, .unknown)) }
+        XCTAssertEqual(sample(24, .on)?.id, id)
+        for t in stride(from: 24.5, through: 34, by: 0.5) { XCTAssertNil(sample(t, .unknown)) }
+        let closed = try XCTUnwrap(sample(34.5, .unknown))
+        XCTAssertEqual(closed.reason, .lost)
+        XCTAssertEqual(closed.end, start.addingTimeInterval(24))
+    }
+
+    func testFastChecksRequireSustainedDeparture() throws {
+        var tracker = Tracker()
+        let start = Date()
+        func sample(_ tick: Int, _ value: Evidence) -> Visit? {
+            tracker.sample(value, at: start.addingTimeInterval(Double(tick) / 2)) { Data() }
+        }
+        _ = sample(0, .on)
+        let first = try XCTUnwrap(sample(1, .on))
+        for tick in 2...9 {
+            XCTAssertNil(sample(tick, .off))
+            XCTAssertLessThan(tracker.exitChecks, Tracker.exitChecksRequired)
+        }
+        XCTAssertEqual(sample(10, .on)?.id, first.id)
+        for tick in 11...18 { XCTAssertNil(sample(tick, .off)) }
+        let closed = try XCTUnwrap(sample(19, .off))
+        XCTAssertEqual(closed.reason, .exit)
+        XCTAssertEqual(closed.end, start.addingTimeInterval(5.5))
     }
 
     func testVisionTracksTheSeedInCameraCoordinates() throws {

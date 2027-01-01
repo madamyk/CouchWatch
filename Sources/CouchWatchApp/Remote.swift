@@ -9,9 +9,8 @@ import CouchWatch
     var phoneObservation: PhoneObservation { get }
     var trackingEnabled: Bool { get }
     var canTrack: Bool { get }
-    var detectionInterval: DetectionInterval { get }
     var accentRGB: Int { get }
-    func setSessionTracking(_ interval: DetectionInterval?)
+    func setSessionTracking(_ enabled: Bool)
     var error: String? { get }
     var countdown: Int { get }
     var canExtend: Bool { get }

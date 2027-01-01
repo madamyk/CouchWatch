@@ -68,15 +68,10 @@ import CouchWatch
             guard let value = request.headers["x-enabled"], ["on", "off"].contains(value) else { return Response(400) }
             return Response(startController?.setSessionSound(setting, enabled: value == "on") == true ? 204 : 409)
         case .tracking:
-            let setting = request.headers["x-tracking"]
-            if setting == "off" {
-                monitor.setSessionTracking(nil)
-            } else {
-                guard let interval = DetectionInterval.allCases.first(where: { String($0.rawValue) == setting })
-                else { return Response(400) }
-                guard monitor.canTrack else { return Response(409) }
-                monitor.setSessionTracking(interval)
-            }
+            guard let setting = request.headers["x-tracking"], ["on", "off"].contains(setting)
+            else { return Response(400) }
+            guard setting == "off" || monitor.canTrack else { return Response(409) }
+            monitor.setSessionTracking(setting == "on")
             if startController?.hasPendingSave == true { return Response(507) }
             return Response(monitor.phase == .armed ? 204 : 409)
         case .extend:

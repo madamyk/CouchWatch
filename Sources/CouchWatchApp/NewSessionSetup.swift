@@ -10,7 +10,7 @@ struct NewSessionSetup: View {
         VStack(spacing: 20) {
             if monitor.canTrack {
                 HStack(spacing: 22) {
-                    VisitTrackingSettings(monitor: monitor, mode: .live)
+                    HomeVisitTracking(monitor: monitor)
                     Divider()
                     VStack(spacing: 10) {
                         SoundDetectionRows(monitor: monitor)
@@ -124,8 +124,8 @@ struct SessionDurationPicker: View {
                     if let end {
                         let day = WatchTimer.calendar.isDate(now, inSameDayAs: end) ? "today" : "tomorrow"
                         Text("Ends \(day) at \(end.warsaw) · Warsaw time").foregroundStyle(.secondary)
-                        if monitor.trackingEnabled && end.timeIntervalSince(now) <= Double(monitor.detectionInterval.rawValue) {
-                            Text("Too little time for two visit checks.").foregroundStyle(.orange)
+                        if monitor.trackingEnabled && end.timeIntervalSince(now) <= 2 {
+                            Text("There may be too little time to confirm a visit.").foregroundStyle(.orange)
                         }
                     } else {
                         Text("Choose a Warsaw time within the next six hours.").foregroundStyle(.orange)

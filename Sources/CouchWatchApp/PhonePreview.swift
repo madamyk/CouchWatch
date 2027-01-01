@@ -69,7 +69,6 @@ private struct PhoneWebView: NSViewRepresentable {
     private var startedFromPhone = false
     private var live = false
     private var talkVolume = 60
-    private var interval: DetectionInterval = .five
     private var tracking = true
     private var length = 7200
     private var stopped: TimeInterval?
@@ -115,7 +114,7 @@ private struct PhoneWebView: NSViewRepresentable {
         var data: [String:Any] = ["csrf":"preview", "title":"Francis CouchWatch", "accent":accent,
                       "watch":running ? "latest" : "", "now":now, "until":start + Double(length),
                       "last":running ? now : 0, "lastDetection":running && tracking ? now - 2 : 0,
-                      "canTrack":true, "tracking":tracking, "interval":interval.rawValue,
+                      "canTrack":true, "tracking":tracking,
                       "canExtend":running && !startedFromPhone && length < 21600, "fresh":running, "live":live ? "sample" : "",
                       "fallback":true, "audio":false, "observation":running ? observation : "Camera off",
                       "visitIndicator":running && tracking ? "checking" : "",
@@ -156,12 +155,9 @@ private struct PhoneWebView: NSViewRepresentable {
             default: return Response(400)
             }
         case "/tracking":
-            let value = request.value(forHTTPHeaderField: "X-Tracking")
-            if value == "off" { tracking = false }
-            else if let selected = DetectionInterval.allCases.first(where: { String($0.rawValue) == value }) {
-                interval = selected
-                tracking = true
-            } else { return Response(400) }
+            guard let value = request.value(forHTTPHeaderField: "X-Tracking"),
+                  ["on", "off"].contains(value) else { return Response(400) }
+            tracking = value == "on"
         case "/pause":
             guard running else { return Response(409) }
             running = false

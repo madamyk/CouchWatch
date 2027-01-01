@@ -50,7 +50,6 @@ struct DashboardReply {
         status["visitIndicator"] = observation.indicator?.rawValue
         status["title"] = monitor.header
         status["canTrack"] = monitor.canTrack
-        status["interval"] = monitor.detectionInterval.rawValue
         let split = compact && startController != nil
         if split, let controller = startController {
             status["historyRevision"] = controller.historyUnavailable ? "pending" : controller.historyRevision.uuidString

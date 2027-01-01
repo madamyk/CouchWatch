@@ -65,7 +65,7 @@ public struct Seat: Codable, Equatable {
 }
 
 public enum DetectionInterval: Int, CaseIterable {
-    case two = 2, five = 5, ten = 10, fifteen = 15, thirty = 30
+    case two = 2, five = 5, ten = 10, fifteen = 15, twenty = 20, thirty = 30
 }
 
 public enum Evidence { case on, off, unknown }
@@ -134,18 +134,24 @@ public struct Tracker {
     private let area: WatchArea
     public var interval: DetectionInterval
     private var lastInterval: DetectionInterval
+    private var lastSupportedInterval: DetectionInterval
 
     public init(interval: DetectionInterval = .two, session: UUID = UUID(), area: WatchArea = .couch) {
         self.session = session
         self.area = area
         self.interval = interval
         lastInterval = interval
+        lastSupportedInterval = interval
     }
 
     // Allow capture jitter and the previous cadence on the first sample
-    // after a settings change. Allow a full three-check exit sequence.
+    // after motion wakes a resting watch. Allow a full three-check exit sequence.
     private var spacing: TimeInterval { Double(max(interval.rawValue, lastInterval.rawValue)) }
-    private var lostAfter: TimeInterval { max(10, Double(Self.exitChecksRequired) * spacing + 2) }
+    // A missed check can wake a sleeping watch. Keep a retry window even
+    // when the next few samples arrive much faster than the preceding one.
+    private var lostAfter: TimeInterval {
+        max(10, Double(lastSupportedInterval.rawValue) + 8, Double(Self.exitChecksRequired) * spacing + 2)
+    }
 
     // Supply the image lazily. Encoding only happens once on confirmation.
     public mutating func sample(_ evidence: Evidence, at now: Date, occupancy: VisitOccupancy? = nil,
@@ -169,15 +175,24 @@ public struct Tracker {
         if (current != nil) == (input == .on) {
             resetCandidate()
             current?.lastSeen = now
+            lastSupportedInterval = interval
             return current
         }
-        if candidate == nil { candidate = now }
+        guard let first = candidate else {
+            candidate = now
+            count = 1
+            return nil
+        }
+        // Confirm entry promptly while the dog is still recognizable. Keep
+        // the four-second departure window even during fast motion checks.
+        let step: TimeInterval = current == nil ? 0.5 : 2
+        guard now.timeIntervalSince(first) >= Double(count) * step - 0.05 else { return nil }
         count += 1
         let required = current == nil ? Self.entryChecksRequired : Self.exitChecksRequired
-        let minimumSpan = Double((required - 1) * DetectionInterval.two.rawValue) - 0.1
-        guard count >= required, let first = candidate, now.timeIntervalSince(first) >= minimumSpan else { return nil }
+        guard count >= required else { return nil }
         if current != nil { return finish(.exit, at: first) }
         resetCandidate()
+        lastSupportedInterval = interval
         current = Visit(id: UUID(), session: session, start: first, lastSeen: now, photo: photo(), area: area)
         return current
     }

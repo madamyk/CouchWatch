@@ -154,11 +154,11 @@ struct AreaOverlay: View {
                         .zIndex(monitor.selectedArea == area.id ? 1 : 0)
                 }
                 if monitor.fresh {
-                    if let dog = monitor.latest.previewBox(at: Date(), interval: monitor.detectionInterval) {
+                    if let dog = monitor.latest.previewBox(at: Date()) {
                         dogBox(transform.box(dog), size: size).allowsHitTesting(false).zIndex(2)
                     } else if monitor.phase == .armed {
                         Label(monitor.latest.assessment == .unavailable ? "Retrying detection" :
-                                "Scanning every \(monitor.detectionInterval.rawValue)s", systemImage: "viewfinder")
+                                "Scanning for a dog", systemImage: "viewfinder")
                             .font(.caption.bold()).foregroundStyle(.white)
                             .padding(.horizontal, 9).padding(.vertical, 5)
                             .background(.black.opacity(0.75), in: Capsule())
@@ -223,12 +223,16 @@ struct AreaOverlay: View {
         path.stroke(color.color, style: StrokeStyle(lineWidth: active ? 2.5 : 1.5, dash: dash))
             .allowsHitTesting(false)
         let bounds = path.boundingRect
-        let labelY = min(bounds.midY, (points[0].y + points[1].y) / 2 + 25)
+        let width = min(size.width, 140)
+        let y = editing ? min(bounds.midY, (points[0].y + points[1].y) / 2 + 25)
+                        : bounds.minY >= 32 ? bounds.minY - 19 : min(bounds.midY, bounds.minY + 19)
         Text(area.name).font(.caption.bold()).lineLimit(1).foregroundStyle(color.foreground)
-            .padding(.horizontal, 8).padding(.vertical, 4)
+            .padding(.horizontal, editing ? 8 : 9).padding(.vertical, 4)
             .background(color.color, in: Capsule())
-            .frame(maxWidth: 140)
-            .position(x: min(size.width - 70, max(70, bounds.midX)), y: min(size.height - 14, max(14, labelY)))
+            .shadow(color: .black.opacity(editing ? 0 : 0.24), radius: 3, y: 1)
+            .frame(maxWidth: width)
+            .position(x: min(size.width - width / 2, max(width / 2, bounds.midX)),
+                      y: min(size.height - 14, max(14, y)))
             .allowsHitTesting(false)
         if active {
             ForEach(points.indices, id: \.self) { i in

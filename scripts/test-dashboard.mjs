@@ -25,7 +25,7 @@ const document = {
 let paired = false, offline = false, rejectSave = false;
 let delayDetail, delayVolume;
 const state = {
-  talkVolume:60, dashboardVersion:'active', interval: 5, canTrack: true, icon: '/apple-touch-icon.png?v=FD90BC', accent: '#FD90BC', title:'CouchWatch', sessions:[], watch: 'first', csrf: 'test-token', live: '', visits: [], fresh: true,
+  talkVolume:60, dashboardVersion:'active', canTrack: true, icon: '/apple-touch-icon.png?v=FD90BC', accent: '#FD90BC', title:'CouchWatch', sessions:[], watch: 'first', csrf: 'test-token', live: '', visits: [], fresh: true,
   now: 10000, until: 13600, last: 9999, observation: 'On couch', canExtend: true
 };
 async function fetch(path, options) {
@@ -135,9 +135,8 @@ async function fetch(path, options) {
   }
   if (path === '/tracking') {
     const value = options.headers['X-Tracking'];
-    if (!['off','2','5','10','15','30'].includes(value)) return new Response(null, {status:400});
+    if (!['off','on'].includes(value)) return new Response(null, {status:400});
     state.tracking = value !== 'off';
-    if (state.tracking) state.interval = Number(value);
   }
   if (path === '/talk-volume') {
     assert.equal(options.headers['X-View'], state.live);
@@ -283,18 +282,13 @@ assert.equal($('trackingRow').hidden, false);
 assert.equal($('trackingRow').open, false);
 $('trackingRow').open = true;
 assert.equal($('tracking').checked, false);
-assert.equal($('intervals').hidden, true);
+assert.equal($('trackingNote').hidden, true);
 $('tracking').checked = true;
 await $('tracking').onchange();
 assert.equal(state.tracking, true);
-assert.equal($('intervals').hidden, false);
-for (const [i,seconds] of [2,5,10,15,30].entries()) {
-  await $('intervals').children[i].onclick();
-  assert.equal(state.interval, seconds);
-  assert.equal($('intervals').children[i]['aria-pressed'], 'true');
-  assert.equal($('tracking').disabled, false);
-  assert.equal(state.live, '');
-}
+assert.equal($('trackingNote').hidden, false);
+assert.equal($('tracking').disabled, false);
+assert.equal(state.live, '');
 $('tracking').checked = false;
 await $('tracking').onchange();
 assert.equal(state.tracking, false);
@@ -365,13 +359,12 @@ assert.equal($('sound').getAttribute('data-action'), 'unmute');
 assert.equal($('sound').getAttribute('aria-label'), 'Unmute live audio');
 $('tracking').checked = true;
 await $('tracking').onchange();
-await $('intervals').children[1].onclick();
 state.microphoneAuthorized = true;
 await events.pageshow();
 $('barks').checked = true;
 await $('barks').onchange();
 assert.equal(state.barks, true);
-assert.equal(state.interval, 5);
+assert.equal(state.tracking, true);
 assert.equal(state.live, 'new-view');
 await $('sound').onclick();
 assert.equal($('video').muted, false);

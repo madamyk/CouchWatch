@@ -25,7 +25,7 @@ struct VisitImage {
         pixels = bytes
     }
 
-    private func value(_ x: CGFloat, _ y: CGFloat) -> Int {
+    fileprivate func value(_ x: CGFloat, _ y: CGFloat) -> Int {
         let column = min(Self.width - 1, max(0, Int(x * CGFloat(Self.width))))
         let row = min(Self.height - 1, max(0, Int(y * CGFloat(Self.height))))
         return Int(pixels[row * Self.width + column])
@@ -167,23 +167,32 @@ struct VisitPresence {
             let border = image.surround(position)
             let backdrop = position == box ? background : backgroundAt(position)
             let previous = position == box ? nil : anchor.image.patch(position)
-            let matching = foreground.filter { i in
-                let contrast = original[i] - (background?[i] ?? ring)
-                let close = abs(patch[i] - light - original[i]) <= max(18, abs(contrast) / 3)
-                guard close else { return false }
-                // Outside the original box we saw the background at the last
-                // sighting. It must have changed, even for a partly overlapping move.
-                if let previous, !box.contains(VisitImage.patchPoint(i, in: position)) {
-                    return abs(patch[i] - light - previous[i]) >= 16
+            // Match in either orientation. A dog can turn around while
+            // lying down. Evaluate each orientation as a whole so unrelated
+            // pixels on the two sides cannot add up to a match.
+            func consistent(mirrored: Bool) -> Bool {
+                var count = 0
+                for i in foreground {
+                    let j = mirrored ? i + 19 - 2 * (i % 20) : i
+                    let contrast = original[i] - (background?[i] ?? ring)
+                    guard abs(patch[j] - light - original[i]) <= max(18, abs(contrast) / 3) else { continue }
+                    // Beyond the recognized dog, unchanged furniture cannot
+                    // support a match even if it has exactly the right color.
+                    if let previous, !box.contains(VisitImage.patchPoint(j, in: position)) {
+                        guard abs(patch[j] - light - previous[j]) >= 16 else { continue }
+                    } else {
+                        let behind = backdrop.map { $0[j] + light } ?? border
+                        guard abs(patch[j] - behind) >= 16 else { continue }
+                    }
+                    count += 1
                 }
-                let behind = backdrop.map { $0[i] + light } ?? border
-                return abs(patch[i] - behind) >= 16
+                // The torso may remain visible as the head and legs fold in.
+                return count * 100 >= foreground.count * 45
             }
-            // Allow the head and legs to fold in while the torso stays visible.
-            return matching.count * 100 >= foreground.count * 45
+            return consistent(mirrored: false) || (frame.trackedBox == position && consistent(mirrored: true))
         }
 
-        if let moved = frame.trackedBox, moved.width >= box.width * 0.4, moved.height >= box.height * 0.4,
+        if let moved = frame.trackedBox, moved.width >= box.width * 0.4, moved.height >= box.height * 0.3,
            CGRect(x: 0, y: 0, width: 1, height: 1).contains(moved),
            visit.area.seat.classify(moved) == .on, matches(image.patch(moved), at: moved) {
             return .occupied(moved)
@@ -197,5 +206,84 @@ struct VisitPresence {
             }
         }
         return nil
+    }
+}
+
+extension VisitImage {
+    /// Compare to the last significant change, so a series of small shifts
+    /// also wakes the tracker. Include the edges of the original rectangle.
+    func changed(in box: CGRect, comparedTo other: Self) -> Bool {
+        guard size == other.size else { return true }
+        let region = box.insetBy(dx: -box.width * 0.2, dy: -box.height * 0.2)
+        var changed = 0
+        for i in 0..<400 {
+            let p = Self.patchPoint(i, in: region)
+            if abs(value(p.x, p.y) - other.value(p.x, p.y)) > 22 { changed += 1 }
+            if changed >= 40 { return true }
+        }
+        return false
+    }
+}
+
+/// A local shape proposal, never a replacement for the visit's appearance
+/// check. The coat and the scene stay anchored to a real recognition while
+/// the search window follows the preceding preview frame.
+struct DogShape {
+    private let image: VisitImage
+    private let box: CGRect
+    private let coat: Int
+    private let tolerance: Int
+
+    init?(image: VisitImage, box: CGRect) {
+        guard box.width >= 0.04, box.height >= 0.065 else { return nil }
+        let ring = image.surround(box)
+        let foreground = image.patch(box).filter { abs($0 - ring) >= 24 }.sorted()
+        guard foreground.count >= 80 else { return nil }
+        self.image = image
+        self.box = box
+        coat = foreground[foreground.count / 2]
+        tolerance = min(40, max(18, abs(coat - ring) / 3))
+    }
+
+    func fit(_ current: VisitImage, near last: CGRect, prediction: CGRect?) -> CGRect? {
+        let window = last.insetBy(dx: -0.5 * box.width, dy: -0.5 * box.height)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !window.isEmpty, let light = current.exposure(from: image, excluding: box.union(last)) else { return nil }
+        // Robust bounds from the marginal distributions of coat pixels.
+        // Ignore nearby matching furniture already visible in the seed.
+        let n = 40
+        var columns = [Int](repeating: 0, count: n), rows = columns, count = 0
+        let dx = window.width / CGFloat(n), dy = window.height / CGFloat(n)
+        for y in 0..<n {
+            for x in 0..<n {
+                let p = CGPoint(x: window.minX + (CGFloat(x) + 0.5) * dx,
+                                y: window.minY + (CGFloat(y) + 0.5) * dy)
+                let value = current.value(p.x, p.y) - light
+                guard abs(value - coat) <= tolerance,
+                      box.contains(p) || abs(image.value(p.x, p.y) - value) >= 16 else { continue }
+                columns[x] += 1
+                rows[y] += 1
+                count += 1
+            }
+        }
+        guard count >= 24 else { return nil }
+        func bounds(_ histogram: [Int]) -> (Int, Int) {
+            var low = 0, high = n, left = 0, right = 0
+            let trim = count / 25
+            while left + histogram[low] <= trim { left += histogram[low]; low += 1 }
+            while right + histogram[high - 1] <= trim { high -= 1; right += histogram[high] }
+            return (low, high)
+        }
+        let (x0, x1) = bounds(columns), (y0, y1) = bounds(rows)
+        let body = CGRect(x: window.minX + CGFloat(x0) * dx, y: window.minY + CGFloat(y0) * dy,
+                          width: CGFloat(x1 - x0) * dx, height: CGFloat(y1 - y0) * dy)
+        // Reject sparse patches, implausible scale changes and jumps to a
+        // different object. Small padding restores the trimmed coat edges.
+        let fit = body.insetBy(dx: -body.width * 0.09, dy: -body.height * 0.09)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard count * 2 >= (x1 - x0) * (y1 - y0),
+              (0.4...2).contains(fit.width / box.width), (0.3...2).contains(fit.height / box.height),
+              fit.intersects(last), prediction?.intersects(fit) != false else { return nil }
+        return fit
     }
 }
