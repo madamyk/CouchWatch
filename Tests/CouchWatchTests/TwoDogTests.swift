@@ -53,6 +53,11 @@ final class TwoDogTests: XCTestCase {
         XCTAssertNil(monitor.pendingExit)
         for second in [18, 20, 22] { await send(second, [floor, otherFloor, dog(0.4, 0.54)]) }
         XCTAssertEqual(monitor.visits.map(\.id), [visit.id])
+        await send(38, [floor, otherFloor])
+        XCTAssertTrue(monitor.awaitingReturn)
+        await send(40, [floor, otherFloor])
+        XCTAssertFalse(monitor.awaitingReturn)
+        XCTAssertEqual(try XCTUnwrap(monitor.visits.first?.end).timeIntervalSince(start), 18, accuracy: 1e-6)
         XCTAssertEqual(monitor.visits.first?.reason, .exit)
         XCTAssertEqual(monitor.phoneObservation.indicator, .outside)
     }

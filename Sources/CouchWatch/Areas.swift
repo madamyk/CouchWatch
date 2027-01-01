@@ -254,7 +254,16 @@ public struct AreaTracker {
         trackers = session.areas.map { Tracker(interval: interval, session: session.id, area: $0) }
     }
 
-    public var current: Visit? { trackers.compactMap(\.current).first }
+    // Keep the original end and photo private until a return, timeout or transfer.
+    private var deferredExit: Visit?
+    public var awaitingReturn: Bool { deferredExit != nil }
+    public var current: Visit? {
+        guard var open = deferredExit else { return trackers.compactMap(\.current).first }
+        open.end = nil
+        open.reason = nil
+        open.exitPhoto = nil
+        return open
+    }
 
     public var pendingEntry: (area: WatchArea, checks: Int)? {
         if let pendingMove { return (session.areas[pendingMove.index], Tracker.entryChecksRequired) }
@@ -268,7 +277,8 @@ public struct AreaTracker {
     }
 
     public mutating func sample(area: WatchArea?, evidence: Evidence, at date: Date,
-                                occupancy: VisitOccupancy? = nil, saveExitPhotos: Bool = true, photo: () -> Data) -> [Visit] {
+                                occupancy: VisitOccupancy? = nil, saveExitPhotos: Bool = true,
+                                breakSeconds: Int = 0, photo: () -> Data) -> [Visit] {
         let move = pendingMove
         pendingMove = nil
         // A direct move shares the arrival photo with the preceding exit.
@@ -307,12 +317,29 @@ public struct AreaTracker {
             }
             changes.append(visit)
         }
+        // A confirmed move always takes precedence over joining a break.
+        if deferredExit == nil, changes.count == 1, let closed = changes.first,
+           closed.end != nil, breakSeconds > 0 {
+            deferredExit = changes.removeFirst()
+        }
+        if let closed = deferredExit, let end = closed.end {
+            let withinLimit = date.timeIntervalSince(end) <= Double(min(180, breakSeconds))
+            if !withinLimit || !changes.isEmpty {
+                changes.insert(closed, at: 0)
+                deferredExit = nil
+            } else if area?.id == closed.area.id,
+                      let i = session.areas.firstIndex(where: { $0.id == closed.area.id }) {
+                deferredExit = nil
+                return [trackers[i].resume(closed, at: date)]
+            }
+        }
         return changes
     }
 
     public mutating func finish(_ reason: EndReason, at date: Date) -> [Visit] {
         pendingMove = nil
-        var closed: [Visit] = []
+        var closed = deferredExit.map { [$0] } ?? []
+        deferredExit = nil
         for i in trackers.indices {
             if let visit = trackers[i].finish(reason, at: date) { closed.append(visit) }
         }

@@ -67,7 +67,9 @@ final class VisitPresenceTests: XCTestCase {
         XCTAssertEqual(monitor.latest.previewBox(at: start.addingTimeInterval(93)), box)
         XCTAssertEqual(monitor.phoneObservation.indicator, .confirmed)
         XCTAssertEqual(monitor.visits.map(\.id), [first.id])
-        for t in stride(from: 94, through: 106, by: 2) { await send(t, empty, miss) }
+        for t in stride(from: 94, through: 112, by: 2) { await send(t, empty, miss) }
+        XCTAssertTrue(monitor.awaitingReturn)
+        await send(114, empty, miss)
         let closed = try XCTUnwrap(monitor.visits.first)
         XCTAssertEqual(closed.reason, .lost, "No verified empty view was available")
         XCTAssertEqual(try XCTUnwrap(closed.end).timeIntervalSince(start), 92, accuracy: 1e-6)
@@ -105,13 +107,15 @@ final class VisitPresenceTests: XCTestCase {
         XCTAssertEqual(monitor.exitProgress, "Couch · Confirming exit 2/3")
         await send(48, asleep, miss)
         XCTAssertNil(monitor.pendingExit)
-        for t in [50,52,54] { await send(t, empty, miss) }
+        for t in stride(from: 50, through: 70, by: 2) { await send(t, empty, miss) }
+        XCTAssertTrue(monitor.awaitingReturn)
+        await send(72, empty, miss)
         let closed = try XCTUnwrap(monitor.visits.first)
         XCTAssertEqual(closed.reason, .exit)
         XCTAssertEqual(try XCTUnwrap(closed.end).timeIntervalSince(start), 50, accuracy: 1e-6)
         XCTAssertNotNil(closed.exitPhoto)
         XCTAssertEqual(monitor.sessions.first?.outside, previousOutside)
-        for t in [56,58,60] { await send(t, asleep, miss) }
+        for t in [74,76,78] { await send(t, asleep, miss) }
         XCTAssertEqual(monitor.visits.count, 1)
         XCTAssertEqual(monitor.phoneObservation.indicator, .notDetected)
     }

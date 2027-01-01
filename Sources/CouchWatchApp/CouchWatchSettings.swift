@@ -482,6 +482,8 @@ struct DetectionSettings: View {
                 VisitTrackingSettings(monitor: monitor)
                 if mode == .settings {
                     Divider()
+                    VisitBreakSetting(seconds: $monitor.visitBreakSeconds)
+                    Divider()
                     SettingsToggle(title: "Count any animal as my pet", symbol: "cat", isOn: $monitor.anyAnimal)
                         .help("Other pets that meet the confidence threshold can trigger visits and alerts.")
                     Divider()
@@ -497,6 +499,40 @@ struct DetectionSettings: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+}
+
+private struct VisitBreakSetting: View {
+    @Environment(\.settingsLayout) private var layout
+    @Environment(\.dogPalette) private var palette
+    @Binding var seconds: Int
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    if !layout.narrow {
+                        Image(systemName: "timer").frame(width: 20)
+                            .foregroundStyle(seconds > 0 ? palette.accent : .secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Text("Ignore short breaks").fontWeight(.medium)
+                }
+                Text("A quick return to the same area counts as one visit.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .padding(.leading, layout.narrow ? 0 : 28)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Picker("Ignore short breaks", selection: $seconds) {
+                Text("Off").tag(0)
+                ForEach([5, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180], id: \.self) { value in
+                    Text(Duration.seconds(value).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated)))
+                        .tag(value)
+                }
+            }
+            .labelsHidden().pickerStyle(.menu).frame(width: 130)
+        }
+    }
 }
 
 private struct PetConfidenceSetting: View {
@@ -521,7 +557,7 @@ private struct PetConfidenceSetting: View {
                 }
                 .accessibilityLabel("Minimum pet confidence")
                 .accessibilityValue("\(draft ?? percent)%")
-                Button("Reset to \(PetFilter.defaultPercent)%") { percent = PetFilter.defaultPercent }
+                Button("Reset to default") { percent = PetFilter.defaultPercent }
                     .controlSize(.small)
                     .disabled(percent == PetFilter.defaultPercent)
             }

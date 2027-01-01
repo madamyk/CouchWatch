@@ -45,6 +45,7 @@ struct VisitObservation {
     private(set) var trackedBox: CGRect?
     var date: Date?
     var interval: DetectionInterval = .two
+    var checkRate: CheckRate?
     var sighting: Sighting?
     var assessment: DogObservation = .waiting
     var observedArea: String?
@@ -94,7 +95,9 @@ struct VisitObservation {
                 sighting?.pending = false
             }
         }
-        if let exit = tracker?.pendingExit {
+        if tracker?.awaitingReturn == true {
+            progress += "Waiting for return · "
+        } else if let exit = tracker?.pendingExit {
             progress += "Confirming exit \(exit.checks)/\(Tracker.exitChecksRequired) · "
         } else if let previousExitChecks, previousVisit == tracker?.current?.id {
             progress += "Exit reset after \(previousExitChecks)/\(Tracker.exitChecksRequired) · "
@@ -121,6 +124,7 @@ extension Monitor {
     var sighting: VisitObservation.Sighting? { latest.sighting }
 
     var exitProgress: String? {
+        if awaitingReturn { return "Waiting for return" }
         guard let exit = pendingExit else { return nil }
         return "\(exit.area.name) · Confirming exit \(exit.checks)/\(Tracker.exitChecksRequired)"
     }
@@ -133,6 +137,7 @@ extension Monitor {
         guard trackingEnabled else {
             return PhoneObservation(title: soundEnabled ? "Visit tracking off" : "Camera only")
         }
+        if awaitingReturn { return PhoneObservation(title: observation, indicator: .checking) }
         switch latest.assessment {
         case .visiting:
             return PhoneObservation(title: observationText(.onCouch), indicator: .confirmed)

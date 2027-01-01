@@ -108,6 +108,22 @@ import CouchWatch
 
     #if DEBUG
     @ViewBuilder private var developerActions: some View {
+        switch monitor.movieState {
+        case .off:
+            Button(monitor.phase == .armed ? "Record Session to File" : "Record Next Session to File",
+                   action: monitor.toggleDebugMovie)
+        case .requested:
+            Button("Cancel Scheduled Recording", action: monitor.toggleDebugMovie)
+        case .recording:
+            Button("Stop Recording", action: monitor.toggleDebugMovie)
+        case .saving:
+            Text("Saving Recording…")
+        }
+        if let error = monitor.movieError { Text("Recording failed · " + error) }
+        if let url = monitor.lastMovie {
+            Button("Show Last Recording in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
+        Divider()
         Button("Preview iPhone Dashboard…") {
             openWindow(id: "watch")
             NSApp.activate(ignoringOtherApps: true)
@@ -422,9 +438,19 @@ struct Dashboard: View {
                     .frame(width: 38, height: 38)
                     .background(palette.onChrome.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(monitor.header)
-                        .lineLimit(1).minimumScaleFactor(0.78).help(monitor.header)
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                    HStack(spacing: 5) {
+                        #if DEBUG
+                        if monitor.movieState == .recording {
+                            Label("REC", systemImage: "record.circle.fill")
+                                .font(.caption.bold()).foregroundStyle(.red).fixedSize()
+                        } else if monitor.movieState == .requested {
+                            Text("REC next").font(.caption.bold()).fixedSize()
+                        }
+                        #endif
+                        Text(monitor.header)
+                            .lineLimit(1).minimumScaleFactor(0.78).help(monitor.header)
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                    }
                     if monitor.standby != nil && (!cameraIdle || navigation.page != .camera) {
                         Text(monitor.startingApprovedWatch ? (monitor.paused ? "Resuming…" : "Starting camera…") :
                                 monitor.paused ? "Paused · " + monitor.timeLeft : "Standby")

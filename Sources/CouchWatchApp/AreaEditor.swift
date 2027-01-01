@@ -72,6 +72,7 @@ struct AreaEditor: View {
                 ForEach($monitor.areas) { $area in
                     let id = area.id
                     let selected = id == monitor.selectedArea && !monitor.drawing
+                    let highlight = Accent(area.color).readable(dark: palette.dark).color
                     HStack(spacing: 8) {
                         ColorPicker("Area color", selection: Binding(
                             get: { Accent(area.color).color },
@@ -97,9 +98,9 @@ struct AreaEditor: View {
                         }
                     }
                     .padding(.horizontal, 12).frame(height: 40)
-                    .background(selected ? palette.accent.opacity(0.10) : palette.subtle, in: RoundedRectangle(cornerRadius: 11))
+                    .background(selected ? highlight.opacity(0.12) : palette.subtle, in: RoundedRectangle(cornerRadius: 11))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 11).strokeBorder(selected ? palette.accent.opacity(0.5) : .clear)
+                        RoundedRectangle(cornerRadius: 11).strokeBorder(selected ? highlight.opacity(0.55) : .clear)
                             .allowsHitTesting(false)
                     }
                     .contentShape(Rectangle())
@@ -177,8 +178,12 @@ struct AreaOverlay: View {
                             })
                         .zIndex(3)
                     if let draft {
-                        Rectangle().fill(palette.fill.opacity(0.26))
-                            .overlay { Rectangle().stroke(palette.fill, style: StrokeStyle(lineWidth: 2, dash: [6,4])) }
+                        let shape = RoundedRectangle(cornerRadius: 6)
+                        shape.fill(palette.fill.opacity(0.13))
+                            .overlay {
+                                shape.stroke(palette.fill, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [6, 7]))
+                                    .shadow(color: palette.onFill.opacity(0.6), radius: 1)
+                            }
                             .frame(width: draft.width, height: draft.height).position(x: draft.midX, y: draft.midY)
                             .allowsHitTesting(false).zIndex(4)
                     }
@@ -204,8 +209,8 @@ struct AreaOverlay: View {
             return CGPoint(x: displayed.x * size.width, y: displayed.y * size.height)
         }
         let path = Path { p in p.addLines(points); p.closeSubpath() }
-        let active = editing && area.id == monitor.selectedArea
-        path.fill(color.color.opacity(editing ? (active ? 0.32 : 0.21) : 0.08))
+        let active = editing && !monitor.drawing && area.id == monitor.selectedArea
+        path.fill(color.color.opacity(editing ? (active ? 0.13 : 0.06) : 0.04))
             .contentShape(path)
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
                 .onChanged { drag in
@@ -217,30 +222,34 @@ struct AreaOverlay: View {
                     }
                 }.onEnded { _ in moving = nil })
             .allowsHitTesting(editing)
-        let dash: [CGFloat] = active && moving != nil ? [7, 4] : []
-        path.stroke(color.foreground.opacity(0.65), style: StrokeStyle(lineWidth: active ? 4 : 3, dash: dash))
+        let lineWidth: CGFloat = active ? 2 : 1.25
+        path.stroke(color.foreground.opacity(0.45), lineWidth: lineWidth + 1.5)
             .allowsHitTesting(false)
-        path.stroke(color.color, style: StrokeStyle(lineWidth: active ? 2.5 : 1.5, dash: dash))
+        path.stroke(color.color, lineWidth: lineWidth)
             .allowsHitTesting(false)
+
+        // Anchor to the displayed left end of the top edge, including in mirrored previews.
         let bounds = path.boundingRect
-        let width = min(size.width, 140)
-        let y = editing ? min(bounds.midY, (points[0].y + points[1].y) / 2 + 25)
-                        : bounds.minY >= 32 ? bounds.minY - 19 : min(bounds.midY, bounds.minY + 19)
+        let left = min(points[0].x, points[1].x)
+        let x = min(left + 15, max(0, size.width - 80))
+        let width = min(140, size.width - x)
+        let y = bounds.minY >= 33 ? bounds.minY - 19
+            : bounds.maxY + 33 <= size.height ? bounds.maxY + 19 : bounds.minY + 19
         Text(area.name).font(.caption.bold()).lineLimit(1).foregroundStyle(color.foreground)
             .padding(.horizontal, editing ? 8 : 9).padding(.vertical, 4)
             .background(color.color, in: Capsule())
-            .shadow(color: .black.opacity(editing ? 0 : 0.24), radius: 3, y: 1)
-            .frame(maxWidth: width)
-            .position(x: min(size.width - width / 2, max(width / 2, bounds.midX)),
+            .shadow(color: .black.opacity(0.24), radius: 3, y: 1)
+            .frame(width: width, alignment: .leading)
+            .position(x: x + width / 2,
                       y: min(size.height - 14, max(14, y)))
             .allowsHitTesting(false)
         if active {
             ForEach(points.indices, id: \.self) { i in
                 let a = points[i], b = points[(i + 1) % points.count]
                 let length = hypot(b.x - a.x, b.y - a.y)
-                Capsule().fill(color.color).overlay(Capsule().stroke(color.foreground, lineWidth: 1.5))
-                    .shadow(radius: 1).frame(width: min(22, length * 0.4), height: 7)
-                    .frame(width: length, height: 18).contentShape(Rectangle())
+                Capsule().fill(.white).overlay(Capsule().stroke(.black.opacity(0.42), lineWidth: 1))
+                    .shadow(radius: 1).frame(width: min(19, length * 0.4), height: 5)
+                    .frame(width: length, height: 22).contentShape(Rectangle())
                     .rotationEffect(.radians(atan2(b.y - a.y, b.x - a.x)))
                     .position(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
                     .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
@@ -254,9 +263,10 @@ struct AreaOverlay: View {
                     .accessibilityLabel("\(area.name) edge \(i + 1)")
             }
             ForEach(points.indices, id: \.self) { i in
-                Circle().fill(color.color).overlay(Circle().stroke(color.foreground, lineWidth: 2))
-                    .shadow(radius: 2).frame(width: 14, height: 14)
-                    .padding(7).contentShape(Rectangle()).position(points[i])
+                Circle().fill(color.color).overlay(Circle().stroke(.white, lineWidth: 2))
+                    .frame(width: 11, height: 11)
+                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                    .frame(width: 30, height: 30).contentShape(Rectangle()).position(points[i])
                     .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(space)).onChanged { drag in
                         if moving == nil { moving = area.seat }
                         let target = transform.point(drag.location, width: size.width)

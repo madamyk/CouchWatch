@@ -252,6 +252,19 @@ function explain(button, label, description) {
     $('iconHint').hidden = false;
   };
 }
+function renderCheckRate(data) {
+  const button = $('checkRate');
+  const rate = data.watch && data.fresh && data.tracking && data.checkRate;
+  button.hidden = !rate;
+  if (!rate) {
+    if (openHint === button) hideHint();
+    return;
+  }
+  $('rateLabel').textContent = rate.label;
+  $('rateEnergy').textContent = rate.energy;
+  if (!button.onclick) explain(button, '', rate.detail);
+  button.setAttribute('aria-label', rate.label + ', ' + rate.energy);
+}
 function soundStatus(data) {
   const button = $('soundStatus');
   button.hidden = !data.soundEnabled || !data.watch;
@@ -359,6 +372,7 @@ function show(data) {
   $('controls').hidden = !data.watch && (!data.paused || data.startingWatch);
   $('extend').disabled = !data.canExtend;
   $('disarm').disabled = false;
+  renderCheckRate(data);
   soundStatus(data);
   $('version').textContent = data.version ? 'CouchWatch · ' + data.version : '';
   standbyPanel(data);

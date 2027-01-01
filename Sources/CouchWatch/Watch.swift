@@ -197,6 +197,20 @@ public struct Tracker {
         return current
     }
 
+    mutating func resume(_ visit: Visit, at date: Date) -> Visit {
+        resetCandidate()
+        var resumed = visit
+        resumed.end = nil
+        resumed.reason = nil
+        resumed.exitPhoto = nil
+        resumed.lastSeen = date
+        current = resumed
+        lastSupportedInterval = interval
+        previous = date
+        lastInterval = interval
+        return resumed
+    }
+
     private mutating func resetCandidate() { candidate = nil; count = 0 }
 
     public mutating func finish(_ reason: EndReason, at now: Date) -> Visit? {

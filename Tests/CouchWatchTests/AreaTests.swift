@@ -284,3 +284,51 @@ final class AreaTests: XCTestCase {
         XCTAssertNil(earlier.summaries.first?.fraction)
     }
 }
+
+extension AreaTests {
+    private func duringBreak(seconds: Int = 10) -> AreaTracker {
+        var tracker = AreaTracker(session: WatchSession(start: base, areas: [.couch, bed]), interval: .two)
+        for i in [0, 2, 4, 6, 8] {
+            _ = tracker.sample(area: i < 4 ? .couch : nil, evidence: i < 4 ? .on : .off,
+                               at: t(Double(i)), breakSeconds: seconds) { Data([UInt8(i)]) }
+        }
+        XCTAssertTrue(tracker.awaitingReturn)
+        return tracker
+    }
+
+    func testReturnAtBreakLimitKeepsOriginalVisit() throws {
+        for seconds in [10, 180] {
+            var tracker = duringBreak(seconds: seconds)
+            let original = try XCTUnwrap(tracker.current)
+            let changes = tracker.sample(area: .couch, evidence: .on, at: t(4 + Double(seconds)),
+                                         breakSeconds: seconds) { XCTFail("Unexpected entry photo"); return Data() }
+            XCTAssertEqual(changes.map(\.id), [original.id])
+            XCTAssertEqual(tracker.current?.start, base)
+            XCTAssertEqual(tracker.current?.photo, Data([2]))
+            XCTAssertNil(tracker.current?.exitPhoto)
+            XCTAssertFalse(tracker.awaitingReturn)
+        }
+    }
+
+    func testExpiredBreakPreservesDepartureAndStartsNewVisit() throws {
+        var tracker = duringBreak()
+        let ended = tracker.sample(area: .couch, evidence: .on, at: t(15), breakSeconds: 10) { Data() }
+        XCTAssertEqual(ended.first?.end, t(4))
+        XCTAssertEqual(ended.first?.exitPhoto, Data([8]))
+        let entered = tracker.sample(area: .couch, evidence: .on, at: t(17), breakSeconds: 10) { Data([17]) }
+        XCTAssertEqual(entered.first?.start, t(15))
+        XCTAssertNotEqual(entered.first?.id, ended.first?.id)
+    }
+
+    func testBreakEndsOnPauseOrConfirmedMove() {
+        var tracker = duringBreak()
+        var paused = tracker
+        XCTAssertEqual(paused.finish(.paused, at: t(9)).first?.end, t(4))
+        XCTAssertNil(paused.current)
+        _ = tracker.sample(area: bed, evidence: .on, at: t(10), breakSeconds: 10) { Data() }
+        let changes = tracker.sample(area: bed, evidence: .on, at: t(12), breakSeconds: 10) { Data([12]) }
+        XCTAssertEqual(changes.map(\.area), [.couch, bed])
+        XCTAssertEqual(changes.first?.end, t(4))
+        XCTAssertEqual(tracker.current?.start, t(10))
+    }
+}

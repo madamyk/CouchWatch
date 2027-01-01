@@ -620,6 +620,7 @@ final class AccessTests: XCTestCase {
             try await camera.preparePreview(monitor)
             let image = try XCTUnwrap(monitor.image)
             monitor.areas[0].seat = Seat(rect: CGRect(x: 0.3, y: 0.3, width: 0.5, height: 0.5))
+            if action == .exit { monitor.visitBreakSeconds = 0 } // Trigger the failed write on confirmation.
             if action == .move {
                 monitor.areas.append(WatchArea(name: "Chair", color: 1,
                     seat: Seat(rect: CGRect(x: 0, y: 0, width: 0.25, height: 0.25))))

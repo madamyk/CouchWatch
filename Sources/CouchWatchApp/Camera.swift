@@ -13,6 +13,8 @@ struct Frame {
     var interval: DetectionInterval = .two
     var appearance: VisitImage?
     var trackedBox: CGRect?
+    // Preview frames carry schedule changes without becoming recognition results.
+    var checkRate: (id: UUID, rate: CheckRate)?
 }
 
 protocol CameraSource {
@@ -21,8 +23,11 @@ protocol CameraSource {
     func start(tracking schedule: DetectionSchedule, _ receive: @escaping (Result<Frame, Error>) -> Void)
     func setTracking(_ schedule: DetectionSchedule)
     func restartChecks()
-    func follow(_ frame: Frame?, confirmed: Bool)
+    func follow(_ frame: Frame, mode: DetectionSchedule.Mode)
     func stream(to view: LiveCapture?)
+    #if DEBUG
+    func setDebugMovie(_ movie: DebugMovie?)
+    #endif
     func stop()
 }
 
@@ -43,20 +48,30 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
     private var detector: DogDetector?
     private var follower = DogFollower()
     private weak var live: LiveCapture?
+    #if DEBUG
+    private var debugMovie: DebugMovie?
+    func setDebugMovie(_ movie: DebugMovie?) {
+        queue.async {
+            self.debugMovie?.finish()
+            self.debugMovie = movie
+        }
+    }
+    #endif
 
     func stream(to view: LiveCapture?) {
         queue.async { self.live = view }
     }
 
-    func follow(_ frame: Frame?, confirmed: Bool) {
+    func follow(_ frame: Frame, mode: DetectionSchedule.Mode) {
         queue.async {
-            guard let frame else {
-                self.follower = DogFollower()
-                self.detection.update(following: false, confirmed: false)
-                return
-            }
             guard frame.detectionID == self.detection.id else { return }
-            self.follower.accept(frame, confirmed: confirmed, schedule: &self.detection)
+            switch mode {
+            case .track(let confirmed):
+                self.follower.accept(frame, confirmed: confirmed, schedule: &self.detection)
+            case .search, .recheck:
+                self.follower = DogFollower()
+                self.detection.update(mode)
+            }
         }
     }
 
@@ -169,7 +184,11 @@ final class Camera: NSObject, CameraSource, AVCaptureVideoDataOutputSampleBuffer
                               cameraID: cameraID, interval: detection.interval,
                               appearance: appearance ?? VisitImage(image), trackedBox: box)
             }
+            if let id = detection.id { frame.checkRate = (id, detection.rate) }
         }
+        #if DEBUG
+        debugMovie?.append(sample, schedule: detection, trackedBox: follower.position, detection: frame.detection)
+        #endif
         deliver?(.success(frame))
     }
 

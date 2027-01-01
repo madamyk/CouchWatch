@@ -22,10 +22,18 @@ final class SimulatedCamera: CameraSource {
     func setTracking(_ schedule: DetectionSchedule) { self.schedule = schedule }
     func restartChecks() { schedule = DetectionSchedule(id: id, petFilter: schedule.petFilter) }
     func stream(to view: LiveCapture?) {}
+    #if DEBUG
+    private(set) var debugMovie: DebugMovie?
+    func setDebugMovie(_ movie: DebugMovie?) {
+        debugMovie?.finish()
+        debugMovie = movie
+    }
+    #endif
     private(set) var followed: CGRect?
-    func follow(_ frame: Frame?, confirmed: Bool) {
-        followed = frame?.detection?.box ?? frame?.trackedBox
-        schedule.update(following: followed != nil, confirmed: confirmed)
+    func follow(_ frame: Frame, mode: DetectionSchedule.Mode) {
+        followed = frame.detection?.box ?? frame.trackedBox
+        if case .track = mode, followed == nil { schedule.retry() }
+        else { schedule.update(mode) }
     }
     func stop() { receive = nil }
 
@@ -42,7 +50,8 @@ final class SimulatedCamera: CameraSource {
         let box = CGRect(x: 0.4, y: 0.35, width: 0.2, height: 0.32)
         let check = result ?? DogDetection(box: box, summary: "dog label 61.6% · 20% of frame width · 28 ms", dogScore: 0.616)
         receive?(.success(Frame(image: image, time: time, detection: check, detectionID: detection,
-                                cameraID: "test", appearance: VisitImage(image))))
+                                cameraID: "test", appearance: VisitImage(image),
+                                checkRate: id.map { ($0, schedule.rate) })))
         // The monitor dispatches camera callbacks onto the main queue.
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
@@ -76,6 +85,11 @@ final class TrackingTests: XCTestCase {
         await camera.send(image, at: time, detection: first)
         XCTAssertEqual(monitor.sighting?.checks, 1)
         XCTAssertNotNil(camera.followed)
+        XCTAssertEqual(monitor.liveCheckRate, .every(.two))
+        // A preview should reflect acceleration before the next recognition.
+        await camera.send(image, at: time.addingTimeInterval(0.1), detection: nil)
+        XCTAssertEqual(monitor.liveCheckRate, .fast)
+        XCTAssertEqual(monitor.lastDetection, time)
         let next = ready + .milliseconds(500)
         XCTAssertLessThan(next, clock + .seconds(60))
         XCTAssertNil(camera.schedule.take(at: next - .milliseconds(1)))
@@ -116,6 +130,7 @@ final class TrackingTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let camera = SimulatedCamera()
         let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        monitor.visitBreakSeconds = 0 // Exercise immediate closure with short breaks disabled.
         let image = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
         monitor.prepare()
@@ -378,6 +393,7 @@ final class TrackingTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let camera = SimulatedCamera()
         let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        monitor.visitBreakSeconds = 0 // Exercise immediate closure with short breaks disabled.
         let image = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
         monitor.prepare()
@@ -631,34 +647,105 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(monitor.sessions.count, 2)
     }
 
+    func testEmptyRoomChecksSixTimesPerMinuteAndWakesOnFirstSighting() {
+        let start = ContinuousClock.now
+        var schedule = DetectionSchedule(id: UUID())
+        var checks: [Int] = []
+        for tick in 0..<600 {
+            guard schedule.take(at: start + .milliseconds(100 * tick)) != nil else { continue }
+            checks.append(tick)
+            schedule.update(.search)
+        }
+        XCTAssertEqual(checks, [0, 100, 200, 300, 400, 500])
+        XCTAssertEqual(schedule.rate, .every(.ten))
+        XCTAssertEqual(schedule.rate.energy, "Low energy")
+        XCTAssertEqual(schedule.interval, .two, "Idle search must not expand the visit confirmation window")
+        let arrival = start + .seconds(60)
+        XCTAssertNotNil(schedule.take(at: arrival))
+        schedule.update(.track(confirmed: false))
+        XCTAssertEqual(schedule.rate, .fast)
+        XCTAssertNil(schedule.take(at: arrival + .milliseconds(499)))
+        XCTAssertNotNil(schedule.take(at: arrival + .milliseconds(500)))
+        schedule.update(.track(confirmed: true))
+        XCTAssertEqual(schedule.rate, .fast)
+    }
+
+    @MainActor func testSearchRechecksErrorsAndBreaksWithoutSlowingEntry() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        defer { monitor.stop() }
+        try await camera.preparePreview(monitor)
+        let image = try XCTUnwrap(monitor.image)
+        monitor.areas[0].seat = Seat(rect: CGRect(x: 0.3, y: 0.3, width: 0.5, height: 0.5))
+        await monitor.arm()
+        let start = ContinuousClock.now
+        let date = Date()
+        func check(_ seconds: Double, _ result: DogDetection? = nil) async throws {
+            let id = try XCTUnwrap(camera.schedule.take(at: start + .seconds(seconds)))
+            await camera.send(image, at: date.addingTimeInterval(seconds), detection: id, result: result)
+        }
+        try await check(0, .evaluate([]))
+        XCTAssertEqual(camera.schedule.rate, .every(.ten))
+        await camera.send(image, detection: nil)
+        XCTAssertEqual(monitor.liveCheckRate, .every(.ten))
+        try await check(10, DogDetection(box: nil, summary: "Failed", failed: true))
+        XCTAssertEqual(camera.schedule.rate, .every(.two))
+        try await check(12, .evaluate([]))
+        XCTAssertEqual(camera.schedule.rate, .every(.ten))
+        try await check(22)
+        XCTAssertEqual(camera.schedule.rate, .fast)
+        try await check(22.5)
+        let original = try XCTUnwrap(monitor.visits.first)
+        XCTAssertEqual(original.start.timeIntervalSince(date), 22, accuracy: 1e-6)
+        let outside = DogDetection(box: CGRect(x: 0, y: 0, width: 0.1, height: 0.1), summary: "Outside")
+        for t in [23, 25, 27] { try await check(Double(t), outside) }
+        XCTAssertTrue(monitor.awaitingReturn)
+        try await check(29, .evaluate([]))
+        XCTAssertEqual(camera.schedule.rate, .every(.two))
+        try await check(43) // Return exactly 20 seconds after the first outside check.
+        XCTAssertEqual(camera.schedule.rate, .fast)
+        XCTAssertFalse(monitor.awaitingReturn)
+        XCTAssertEqual(monitor.visits.map(\.id), [original.id])
+    }
+
     func testDetectionSchedule() {
         let now = ContinuousClock.now
         var off = DetectionSchedule(id: nil)
         for seconds in 0...20 { XCTAssertNil(off.take(at: now + .seconds(seconds))) }
         let id = UUID()
         var on = DetectionSchedule(id: id)
+        XCTAssertEqual(on.rate.label, "Checks every 2s")
+        XCTAssertEqual(on.rate.energy, "Moderate energy")
         XCTAssertEqual(on.take(at: now), id)
         XCTAssertNil(on.take(at: now + .milliseconds(1999)))
         XCTAssertEqual(on.take(at: now + .seconds(2)), id)
-        on.update(following: true, confirmed: false)
+        on.update(.track(confirmed: false))
         XCTAssertNil(on.take(at: now + .milliseconds(2499)))
         XCTAssertEqual(on.take(at: now + .milliseconds(2500)), id)
         XCTAssertEqual(on.take(at: now + .seconds(150)), id)
         XCTAssertEqual(on.interval, .two, "No confirmed visit")
-        on.update(following: true, confirmed: true)
+        on.update(.track(confirmed: true))
         XCTAssertEqual(on.take(at: now + .seconds(152)), id)
         XCTAssertEqual(on.interval, .two, "Time outside the area cannot establish rest")
         XCTAssertEqual(on.take(at: now + .seconds(270)), id)
         XCTAssertEqual(on.interval, .ten)
+        XCTAssertEqual(on.rate.label, "Checks every 10s")
+        XCTAssertEqual(on.rate.energy, "Low energy")
         XCTAssertNil(on.take(at: now + .seconds(279)))
         XCTAssertEqual(on.take(at: now + .seconds(450)), id)
         XCTAssertEqual(on.interval, .twenty)
+        XCTAssertEqual(on.rate.label, "Checks every 20s")
         XCTAssertNil(on.take(at: now + .seconds(469)))
         on.moved(at: now + .seconds(469))
         XCTAssertEqual(on.take(at: now + .seconds(469)), id)
         XCTAssertTrue(on.fast)
+        XCTAssertEqual(on.rate.label, "2 checks per second")
+        XCTAssertEqual(on.rate.energy, "Higher energy")
         XCTAssertEqual(on.interval, .two)
-        on.update(following: false, confirmed: false)
+        on.update(.search)
         XCTAssertFalse(on.fast)
     }
 
@@ -678,7 +765,10 @@ final class TrackingTests: XCTestCase {
         await camera.send(image, detection: camera.id)
         await monitor.arm()
         let watchID = monitor.watchID
+        await camera.send(image, detection: camera.id)
+        XCTAssertNotNil(monitor.liveCheckRate)
         monitor.setSessionTracking(false)
+        XCTAssertNil(monitor.liveCheckRate)
         XCTAssertNil(camera.id)
         XCTAssertEqual(monitor.phase, .armed)
         monitor.setSessionTracking(true)
@@ -687,6 +777,21 @@ final class TrackingTests: XCTestCase {
         monitor.setSessionTracking(false)
         monitor.stop()
         XCTAssertTrue(monitor.trackingEnabled)
+    }
+
+    @MainActor func testIgnoreShortBreaksPersists() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = try History(path: ":memory:")
+        let monitor = Monitor(defaults: defaults, history: history, camera: SimulatedCamera())
+        XCTAssertEqual(monitor.visitBreakSeconds, 20)
+        monitor.visitBreakSeconds = 180
+        let reopened = Monitor(defaults: defaults, history: history, camera: SimulatedCamera())
+        XCTAssertEqual(reopened.visitBreakSeconds, 180)
+        reopened.visitBreakSeconds = 0
+        let disabled = Monitor(defaults: defaults, history: history, camera: SimulatedCamera())
+        XCTAssertEqual(disabled.visitBreakSeconds, 0)
     }
 
     @MainActor func testSaveExitPhotosPersists() throws {

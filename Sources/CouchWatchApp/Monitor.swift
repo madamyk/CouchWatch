@@ -27,6 +27,51 @@ import CouchWatch
         }
     }
 
+    #if DEBUG
+    enum MovieState { case off, requested, recording, saving }
+    @Published private(set) var movieState: MovieState = .off
+    @Published private(set) var lastMovie: URL?
+    @Published private(set) var movieError: String?
+
+    func toggleDebugMovie() {
+        switch movieState {
+        case .off:
+            movieError = nil
+            movieState = .requested
+            if phase == .armed { beginDebugMovie() }
+        case .requested: movieState = .off
+        case .recording: stopDebugMovie()
+        case .saving: break
+        }
+    }
+
+    private func beginDebugMovie() {
+        guard movieState == .requested else { return }
+        movieState = .recording
+        camera.setDebugMovie(DebugMovie { [weak self] result in
+            guard let self else { return }
+            if self.movieState == .recording { self.camera.setDebugMovie(nil) }
+            self.movieState = .off
+            switch result {
+            case .success(let url):
+                self.lastMovie = url
+                diagnostic(.camera, "Debug movie saved")
+            case .failure(let error):
+                self.movieError = error.localizedDescription
+                diagnostic(.camera, "Debug movie could not be saved")
+            }
+            self.notifyWaiters()
+        })
+        diagnostic(.camera, "Debug video recording started")
+    }
+
+    private func stopDebugMovie() {
+        guard movieState == .recording else { return }
+        movieState = .saving
+        camera.setDebugMovie(nil)
+    }
+    #endif
+
     @Published var showingLogs = false
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var image: CGImage?
@@ -207,6 +252,10 @@ import CouchWatch
         }
     }
 
+    @Published var visitBreakSeconds: Int {
+        didSet { defaults.set(visitBreakSeconds, forKey: "visitBreakSeconds") }
+    }
+
     @Published var saveExitPhotos: Bool {
         didSet { defaults.set(saveExitPhotos, forKey: "saveExitPhotos") }
     }
@@ -240,6 +289,8 @@ import CouchWatch
         let title = "CouchWatch"
         return name.isEmpty ? title : "\(name) \(title)"
     }
+    var awaitingReturn: Bool { phase == .armed && tracker?.awaitingReturn == true }
+
     var pendingExit: (area: WatchArea, checks: Int)? {
         phase == .armed ? tracker?.pendingExit : nil
     }
@@ -282,6 +333,10 @@ import CouchWatch
     @Published private(set) var countdown = 0
     @Published private(set) var lastFrame: Date?
     var lastDetection: Date? { latest.date }
+    var liveCheckRate: CheckRate? {
+        guard phase == .armed, trackingEnabled, fresh, lastDetection != nil else { return nil }
+        return latest.checkRate
+    }
     nonisolated static let durations = [1, 15, 30, 60, 120, 180, 240, 300, 360]
     @Published var minutes: Int {
         didSet { defaults.set(minutes, forKey: "watchMinutes") }
@@ -376,7 +431,12 @@ import CouchWatch
     var historyChanging: Bool { mutations > 0 }
     private var expiry: Date?
     var historyUnavailable: Bool { historyChanging || (expiry.map { $0 <= Date() } ?? false) }
-    var writing: Bool { loadingHistory || pendingWrites > 0 || saving || startingSession || historyChanging }
+    var writing: Bool {
+        #if DEBUG
+        if movieState == .saving { return true }
+        #endif
+        return loadingHistory || pendingWrites > 0 || saving || startingSession || historyChanging
+    }
 
     func waitForWrites() async {
         if writing { await withCheckedContinuation { waiters.append($0) } }
@@ -457,6 +517,7 @@ import CouchWatch
         minutes = Self.durations.contains(savedMinutes) ? savedMinutes : 180
         // Older versions saved a pending end time before the user started.
         defaults.removeObject(forKey: "pendingStopAt")
+        visitBreakSeconds = min(180, max(0, defaults.object(forKey: "visitBreakSeconds") as? Int ?? 20))
         saveExitPhotos = defaults.object(forKey: "saveExitPhotos") as? Bool ?? true
         alerts = defaults.data(forKey: "alertPreferences").flatMap {
             try? JSONDecoder().decode(AlertPreferences.self, from: $0)
@@ -814,21 +875,29 @@ import CouchWatch
            frame.detectionID == nil || frame.detectionID == detectionID {
             audio?.remember(frame)
         }
-        guard let detectionID, frame.detectionID == detectionID, var result = frame.detection else { return }
+        guard let detectionID else { return }
+        // Following or losing the dog can change the next delay between checks.
+        if frame.detectionID == nil {
+            if let update = frame.checkRate, update.id == detectionID, latest.checkRate != update.rate {
+                latest.checkRate = update.rate
+            }
+            return
+        }
+        guard frame.detectionID == detectionID, var result = frame.detection else { return }
         let match = result.selectDog(in: areas, tracker: tracker, trackedBox: frame.trackedBox)
         var frame = frame
         frame.detection = result
         if phase == .armed { energy.recordCheck(failed: result.failed) }
         let area = match.area, evidence = match.evidence
-        var sample = VisitObservation(detection: result, date: frame.time, interval: frame.interval, sighting: sighting)
+        var sample = VisitObservation(detection: result, date: frame.time, interval: frame.interval,
+                                      checkRate: frame.checkRate?.rate, sighting: sighting)
         let location = sample.assess(match, in: areas)
         guard phase == .armed, session != nil else {
             latest = sample
             diagnostic(.tracking, location + result.summary)
             return
         }
-        // Outside sightings always return to the search cadence, even
-        // when this was the first recognition after a long quiet period.
+        // A visible dog outside the areas stays on the active cadence.
         session?.recordLocation(evidence, at: frame.time, interval: .two)
         tracker?.interval = frame.interval
         guard let session else { return }
@@ -838,13 +907,14 @@ import CouchWatch
         }
         let previous = tracker?.current?.id
         let previousExit = tracker?.pendingExit
-        let visual = presence.match(frame, visit: tracker?.current)
+        let visual = awaitingReturn ? nil : presence.match(frame, visit: tracker?.current)
         let changes = tracker?.sample(area: area, evidence: evidence, at: frame.time,
-                                      occupancy: visual?.occupancy, saveExitPhotos: saveExitPhotos) {
+                                      occupancy: visual?.occupancy, saveExitPhotos: saveExitPhotos,
+                                      breakSeconds: visitBreakSeconds) {
             NSBitmapImageRep(cgImage: frame.image).representation(using: .jpeg, properties: [.compressionFactor: 0.76]) ?? Data()
         } ?? []
         let current = tracker?.current
-        presence.observe(frame, areas: session.areas, matched: area, visit: current)
+        presence.observe(frame, areas: session.areas, matched: area, visit: awaitingReturn ? nil : current)
         let progress = sample.updateProgress(tracker, area: area,
                                              previousVisit: previous, previousExitChecks: previousExit?.checks,
                                              visual: visual)
@@ -852,10 +922,17 @@ import CouchWatch
         // validated against the original visit, never a raw prediction.
         frame.trackedBox = sample.trackedBox
         let supported = current != nil && (current?.area.id == area?.id || sample.trackedBox != nil)
-        // Keep searching near a first sighting for its short recheck
-        // window. Confirmation still needs two real recognitions.
-        let following = result.box != nil || current != nil || sample.sighting != nil
-        camera.follow(following ? frame : nil, confirmed: supported)
+        // Keep short retries for a recent sighting or an unresolved visit.
+        // During a confirmed break, check for a return without tracking an empty seat.
+        let mode: DetectionSchedule.Mode
+        if result.box != nil || sample.sighting != nil || (current != nil && !awaitingReturn) {
+            mode = .track(confirmed: supported)
+        } else if awaitingReturn || result.failed {
+            mode = .recheck
+        } else {
+            mode = .search
+        }
+        camera.follow(frame, mode: mode)
         if !supported { sample.interval = .two }
         latest = sample
         diagnostic(.tracking, location + progress + result.summary)
@@ -961,6 +1038,9 @@ import CouchWatch
         watchID = UUID().uuidString
         diagnostic(.camera, "Watch started · " + elapsed(Double(watchTimer.remaining())))
         phase = .armed
+        #if DEBUG
+        beginDebugMovie()
+        #endif
         updateDisplayActivity()
         energy = WatchEnergy()
         sampleEnergy()
@@ -1004,6 +1084,9 @@ import CouchWatch
     }
 
     private func releaseCamera() {
+        #if DEBUG
+        stopDebugMovie()
+        #endif
         startingChecks.removeAll()
         safety.attach(microphone: nil)
         safety.attach(live: nil)
@@ -1230,7 +1313,8 @@ import CouchWatch
     private func sampleEnergy() {
         let vision = trackingEnabled ? "automatic + crops" : "off"
         let mode = "Vision \(vision) · Sound \(soundListening ? "on" : "off") · Live \(remote.live == nil ? "off" : "on")"
-        if let report = energy.update(mode: mode) { diagnostic(.energy, report) }
+        let activity = WatchEnergy.Activity(rate: liveCheckRate, observation: latest)
+        if let report = energy.update(mode: mode, activity: activity) { diagnostic(.energy, report) }
     }
 
     func tick() {

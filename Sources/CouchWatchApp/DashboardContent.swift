@@ -190,6 +190,9 @@ struct DashboardReply {
     }
 
     private func addDetection(to status: inout [String:Any], armed: Bool) {
+        if let rate = startController?.liveCheckRate {
+            status["checkRate"] = ["label": rate.label, "energy": rate.energy, "detail": CheckRate.detail]
+        }
         status["saveSoundClips"] = startController?.saveSoundClips == true
         status["barks"] = startController?.detectBarks == true
         status["whimpers"] = startController?.detectWhimpersAndHowls == true

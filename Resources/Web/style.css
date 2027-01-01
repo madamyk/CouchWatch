@@ -32,7 +32,10 @@ h2 {font-size:clamp(23px,6.6vw,32px);line-height:1.15;letter-spacing:-.75px;over
 #visitIndicator {flex:none;display:grid;place-items:center;width:44px;min-height:44px;margin:-6px 0 -6px -6px;background:none;padding:0}
 #visitIndicator .statusIcon {width:26px;height:26px}
 #iconHint {color:var(--text);border-left:3px solid var(--accent);padding:4px 10px;margin-top:12px}
-#visitIndicator[aria-expanded=true],#soundStatus[aria-expanded=true] {background:var(--subtle);box-shadow:inset 0 0 0 1px var(--accent)}
+#checkRate {display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:auto;min-height:40px;margin:0 0 -6px;
+  padding:0;background:none;color:var(--muted);font-size:13px;font-weight:400;font-variant-numeric:tabular-nums}
+#rateEnergy {padding:3px 8px;border-radius:20px;background:var(--subtle);font-size:12px;font-weight:500}
+#visitIndicator[aria-expanded=true],#soundStatus[aria-expanded=true],#checkRate[aria-expanded=true] {background:var(--subtle);box-shadow:inset 0 0 0 1px var(--accent)}
 .statusIcon {display:block;width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .statusIcon.confirmed,.statusIcon.checking {background:currentColor;border-radius:50%;stroke:var(--ink);stroke-width:2.5}
 .statusIcon.confirmed {color:#56e58c}

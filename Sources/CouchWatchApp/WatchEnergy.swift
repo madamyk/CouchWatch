@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 /// Process counters, including camera preview, UI and any live encoder. Hardware outside
-/// this process may draw additional power. Keep only the start of the current minute.
+/// this process may draw additional power. Keep only the current minute of counters.
 struct WatchEnergy {
     struct Sample {
         let uptime: TimeInterval
@@ -25,6 +25,51 @@ struct WatchEnergy {
         }
     }
 
+    enum Activity: String {
+        case search = "No pet detected"
+        case active = "Active tracking"
+        case other = "Other"
+
+        init(rate: CheckRate?, observation: VisitObservation) {
+            if rate == .every(.ten), observation.assessment == .notDetected {
+                self = .search
+            } else if rate == .fast, observation.detection?.box != nil {
+                self = .active
+            } else {
+                // Resting, checking for a return and retrying missed sightings
+                // have different costs from both comparison groups.
+                self = .other
+            }
+        }
+    }
+
+    private struct Totals {
+        var seconds: Double = 0
+        var cpu: Double = 0
+        var joules: Double? = 0
+
+        mutating func add(from first: Sample, to last: Sample) {
+            seconds += last.uptime - first.uptime
+            cpu += last.cpuSeconds - first.cpuSeconds
+            if let before = first.nanojoules, let after = last.nanojoules, after >= before {
+                joules? += Double(after - before) / 1e9
+            } else {
+                joules = nil
+            }
+        }
+
+        var description: String {
+            var text = String(format: "%.0fs · App CPU %.1f%%", seconds, 100 * cpu / seconds)
+            if let joules, joules > 0 {
+                text += String(format: " · Est. %.1f mW", 1000 * joules / seconds)
+            }
+            return text
+        }
+    }
+
+    private var segmentStart: Sample?
+    private var activity = Activity.other
+    private var totals: [Activity: Totals] = [:]
     private var start: Sample?
     private var mode = ""
     private var checks = 0
@@ -35,26 +80,40 @@ struct WatchEnergy {
         if failed { errors += 1 }
     }
 
-    mutating func update(mode next: String, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
+    mutating func update(mode next: String, activity nextActivity: Activity = .other,
+                         uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
                          read: () -> Sample? = Sample.read) -> String? {
-        if let start, next == mode, uptime - start.uptime < 60 { return nil }
+        // Read counters only at a transition or the minute boundary.
+        if let start, next == mode, activity == nextActivity, uptime - start.uptime < 60 { return nil }
         let end = read()
         defer {
-            start = end
+            activity = nextActivity
+            segmentStart = end
+        }
+        guard let start, let segmentStart, let end, next == mode,
+              end.uptime >= segmentStart.uptime, end.cpuSeconds >= segmentStart.cpuSeconds else {
+            self.start = end
             mode = next
+            totals.removeAll()
             checks = 0
             errors = 0
+            return nil
         }
-        guard let start, let end, next == mode else { return nil }
-        let seconds = end.uptime - start.uptime
-        guard seconds >= 60, end.cpuSeconds >= start.cpuSeconds else { return nil }
-        let cpu = 100 * (end.cpuSeconds - start.cpuSeconds) / seconds
-        var line = mode + String(format: " · %.0fs · App CPU %.1f%%", seconds, cpu)
-        if let before = start.nanojoules, let after = end.nanojoules, after > before {
-            line += String(format: " · Est. %.1f mW", Double(after - before) / 1e6 / seconds)
-        }
-        line += " · \(checks) checks"
+        totals[activity, default: Totals()].add(from: segmentStart, to: end)
+        guard end.uptime - start.uptime >= 60 else { return nil }
+
+        var overall = Totals()
+        overall.add(from: start, to: end)
+        var line = mode + " · " + overall.description + " · \(checks) checks"
         if errors > 0 { line += " (\(errors) failed)" }
+        for kind in [Activity.search, .active] {
+            guard let bucket = totals[kind], bucket.seconds >= 5 else { continue }
+            line += "\n" + kind.rawValue + " · " + bucket.description
+        }
+        self.start = end
+        totals.removeAll()
+        checks = 0
+        errors = 0
         return line
     }
 }

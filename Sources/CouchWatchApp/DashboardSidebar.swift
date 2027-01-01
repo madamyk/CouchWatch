@@ -1,6 +1,25 @@
 import SwiftUI
 import CouchWatch
 
+private struct CheckRateLabel: View {
+    @Environment(\.dogPalette) private var palette
+    let rate: CheckRate
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(rate.label).monospacedDigit().font(.callout)
+            Label(rate.energy, systemImage: rate.delay >= .seconds(10) ? "leaf.fill" : "bolt.fill")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(palette.subtle, in: Capsule())
+        }
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(CheckRate.detail)
+        .help(CheckRate.detail)
+    }
+}
+
 struct DashboardPanel<Controls: View>: View {
     @Environment(\.dogPalette) private var palette
     @ObservedObject var monitor: Monitor
@@ -115,8 +134,8 @@ struct DashboardPanel<Controls: View>: View {
                 Group {
                     if let check = monitor.lastDetection {
                         Text("Last \(monitor.anyAnimal ? "pet" : "dog") check  \(check.warsaw)")
-                        if monitor.latest.interval.rawValue >= 10 {
-                            Text("Still · Checks every \(monitor.latest.interval.rawValue)s")
+                        if let rate = monitor.liveCheckRate {
+                            CheckRateLabel(rate: rate)
                         }
                     } else if let last = monitor.lastFrame {
                         Text("Last frame  \(last.warsaw)")

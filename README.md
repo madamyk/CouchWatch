@@ -50,9 +50,15 @@ To stop waiting for the phone, choose **End standby** from the Mac paw menu. Use
 
 By default, CouchWatch lets macOS dim, lock and turn off the display while monitoring continues. **Keep display awake** in camera setup or **Settings → General → Mac preferences** prevents idle display sleep during sessions started on this Mac. Pausing or ending a session releases the display. Starting or resuming from the phone never requests a lit display.
 
-CouchWatch adjusts the timing automatically. It searches every two seconds. From the first sighting and during movement, it follows the dog on preview frames (up to 10 per second) and runs recognition about twice a second. After five quiet seconds it returns to two-second checks. During a confirmed visit the gap grows to 10 seconds after two minutes of stillness and 20 seconds after five minutes. A small grayscale comparison around the dog continues at least twice a second while resting so movement can trigger an earlier check. These are target rates and can vary with Mac performance.
+During monitoring, the Mac camera sidebar and the iPhone dashboard show the current target check rate. Hover over the rate on the Mac or tap it on the phone for details. The energy label estimates the relative cost of pet recognition from its frequency. It excludes streaming, sound detection and other power use.
 
-In the Mac preview, a dashed green box means a recognized dog is in a marked area. Yellow means the dog is outside. A dashed blue box labeled **Tracking shape** shows where the camera still sees the shape of a previously recognized dog. The box updates on recognition checks. The sidebar shows when checks have slowed for a resting dog.
+For a live comparison, open **Show Logs → Energy** on the Mac. Each full minute with unchanged tracking, sound and streaming settings shows app CPU and estimated process power in milliwatts when available. **No pet detected** and **Active tracking** each appear after at least five seconds in that state during the minute. The app combines separate periods in the same state and includes resting and retries only in the overall reading. Compare several minutes with the same preview, sound and streaming settings. These estimates exclude power used outside the app process, including the display and camera hardware.
+
+CouchWatch checks immediately when monitoring starts. When no pet is detected and no visit or recent sighting needs verification, it searches every 10 seconds. This reduces recognition work but can delay entry alerts by about 10 seconds or miss a short visit. During an ignored break with no pet in view, it checks every two seconds for a return.
+
+From the first sighting and during movement, it follows the dog on preview frames (up to 10 per second) and runs recognition about twice a second. After five quiet seconds it returns to two-second checks. During a confirmed visit the gap grows to 10 seconds after two minutes of stillness and 20 seconds after five minutes. A small grayscale comparison around the dog continues at least twice a second while resting so movement can trigger an earlier check. These are target rates and can vary with Mac performance.
+
+In the Mac preview, a dashed green box means a recognized dog is in a marked area. Yellow means the dog is outside. A dashed blue box labeled **Tracking shape** shows where the camera still sees the shape of a previously recognized dog. The box updates on recognition checks. The sidebar shows the target recognition rate during search, active tracking and rest.
 
 Turn off **Track visits** for camera access without image recognition. Sound detection works independently. Leave the Mac on power with the lid open. While waiting for your paired iPhone, standby requests that macOS prevent idle system sleep. It cannot wake a sleeping Mac. Test remote startup with the screen locked before leaving home.
 
@@ -127,6 +133,7 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
 | End session | Saves an active or paused session and returns to standby. |
 | Track visits | Turn automatic visit tracking on or off. |
+| Ignore short breaks | Defaults to 20 seconds. In Mac Settings → Monitoring, choose Off or a duration from 5 seconds to 3 minutes. Returning to the same area within the limit keeps one visit, including the break, without another entry alert. Longer breaks preserve the original end time. A confirmed visit elsewhere or a pause ends the visit. |
 | Sound detection | Change barking and whimpering/howling independently. Enabling either requires existing Mac microphone permission. The phone cannot grant permission or prompt the Mac. |
 | +30 min | Extends a locally started watch within the six-hour limit. |
 
@@ -203,6 +210,10 @@ open CouchWatchDebug.app
 Use Node 20+ for dashboard tests and release automation. Run Swift tests on a Mac with access to the system H.264 and AAC encoders. The optional temporary Keychain test runs with `DOGCAM_TEST_KEYCHAIN=1 scripts/swift test --filter KeychainSmokeTests`.
 
 Run `scripts/swift test --filter WorkloadTests` for accelerated frame traffic, a blocked UI, delayed storage and request bursts. These tests use simulated devices. To measure physical shutdown latency and memory use, profile a long watch on the target Mac with Instruments.
+
+In **CouchWatch Debug**, choose **Developer → Record Next Session to File** before starting a watch, or **Record Session to File** during one. The next watch can also start from a paired iPhone. Setup preview is excluded. **REC** indicates recording. Choose **Stop Recording** to finish without ending the watch. Pausing or ending also finishes the file. Recording is off again on resume.
+
+**Show Last Recording in Finder** reveals the silent H.264 movie in `~/Movies/CouchWatch Debug/`. These are unmirrored camera frames (up to 10 fps) without overlays. A matching `.jsonl` file contains one row per processed camera frame. `seconds` is movie time, `encoded` indicates whether the encoder accepted that frame, and `trackedBox` is the follower’s estimate before recognition. Boxes use normalized top-left coordinates [[x,y],[width,height]]. Only rows with `checked: true` ran recognition. Their `hits` are accepted candidates before visit selection. Both files are separate from Activity and remain until you delete them. Allow roughly 720 MB per hour.
 
 In a debug build choose **Developer → Preview iPhone Dashboard** (⌥⌘P) for a WebView with sample data. In either build choose **Show Logs** (⌥⌘L) for camera, tracking, connection and energy diagnostics. The app retains the last 300 log entries in memory. **Test photo** runs detection locally without starting a watch.
 

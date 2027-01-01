@@ -29,7 +29,7 @@ struct DogFollower {
             schedule.retry()
             return
         }
-        schedule.update(following: true, confirmed: confirmed)
+        schedule.update(.track(confirmed: confirmed))
         if schedule.fast || reference == nil { reference = frame.appearance }
     }
 
