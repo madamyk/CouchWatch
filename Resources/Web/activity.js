@@ -1,5 +1,27 @@
 'use strict';
 
+const areaPaths = {
+  dot: 'M4.5 12a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0-15 0Z',
+  couch: 'M3 9V7Q3 4 6 4H11V12H7Q7 9 3 9M13 4H18Q21 4 21 7V9Q17 9 17 12H13ZM0 12Q0 9 3 10Q5 10 5 14H19Q19 10 21 10Q24 9 24 12V16Q24 19 21 19V21H19V19H5V21H3V19Q0 19 0 16Z',
+  bed: 'M2 10V7Q2 4 5 4H19Q22 4 22 7V10H20V9Q20 7 18 7H15Q13 7 13 9V10H11V9Q11 7 9 7H6Q4 7 4 9V10ZM0 15Q0 12 3 12H21Q24 12 24 15V21H22V19H2V21H0Z',
+  armchair: 'M5 9V5Q5 2 8 2H16Q19 2 19 5V9Q15 9 15 14H9Q9 9 5 9M1 13Q1 10 4 10Q7 10 7 13V16H17V13Q17 10 20 10Q23 10 23 13V17Q23 20 20 20V22H18V20H6V22H4V20Q1 20 1 17Z',
+  dogBed: "M0 11 C0 5 5 3 12 3 S24 5 24 11 V15 C24 20 18 21 12 21 S0 20 0 15 Z M3 11 C3 6 21 6 21 11 C21 12 19 11 18 14 C17 18 7 18 6 14 C5 11 3 12 3 11 Z M6.5 11.5 C9 9.5 15 9.5 17.5 11.5 Q16 13 16 14 Q12 16 8 14 Q8 13 6.5 11.5 Z",
+  paw: 'M0 10a2.5 3.5 0 1 0 5 0a2.5 3.5 0 1 0-5 0M6 5a2.5 3.5 0 1 0 5 0a2.5 3.5 0 1 0-5 0M13 5a2.5 3.5 0 1 0 5 0a2.5 3.5 0 1 0-5 0M19 10a2.5 3.5 0 1 0 5 0a2.5 3.5 0 1 0-5 0M4 19C4 16 9 10 12 10S20 16 20 19Q20 24 12 21Q4 24 4 19'
+};
+
+function areaIcon(area) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  svg.setAttribute('class', 'areaIcon');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.color = area.color;
+  path.setAttribute('fill-rule', 'evenodd');
+  path.setAttribute('d', areaPaths[area.icon] || areaPaths.dot);
+  svg.append(path);
+  return svg;
+}
+
 function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, getStatus, request}) {
   const reasons = {paused:'Paused', open:'In progress', exit:'Left area', interrupted:'Interrupted', stopped:'Watch ended', trackingOff:'Tracking turned off'};
   let picture, historyKey;
@@ -285,11 +307,14 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     const endLabel = chart.paused ? 'Paused' : chart.active ? 'Now' : rangeTime(chart.end, span);
     $('sessionTime').textContent = dated(chart.start, span) + ' – ' + endLabel + ' · Warsaw';
     const totals = $('totals'), areas = chart.areas.filter(item => item.seconds >= 1);
-    const newTotals = layoutChanged(totals, [chart.id, !!chart.outside, areas.map(a => [a.id,a.name,a.color])]);
+    const newTotals = layoutChanged(totals, [chart.id, !!chart.outside, areas.map(a => [a.id,a.name,a.color,a.icon])]);
     for (const [index, item] of areas.entries()) {
       if (newTotals) {
         const row = document.createElement('div'), label = document.createElement('strong');
-        if (item.id === 'unknown' && chart.outside) {
+        if (item.icon) {
+          label.className = 'withIcon';
+          label.append(areaIcon(item), item.name);
+        } else if (item.id === 'unknown' && chart.outside) {
           label.className = 'withIcon';
           label.append(indicatorIcon('notDetected'), item.name);
         } else {
@@ -439,7 +464,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       scrub();
     }
     const rebuild = layoutChanged($('visits'), [session?.id, data.dogName,
-      visits.map(v => [v.id, v.area, v.color, v.reason, v.move, v.gapDuration, v.entryTitle, v.outcome])]);
+      visits.map(v => [v.id, v.area, v.color, v.icon, v.reason, v.move, v.gapDuration, v.entryTitle, v.outcome])]);
     if (!session) {
       if (!rebuild) return;
       const empty = document.createElement('p');
@@ -466,7 +491,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       detail.textContent = range;
       result.textContent = outcome(v);
       result.className = 'outcome';
-      row.style.setProperty('--area', v.color);
+
       description.append(label, detail);
       if (!v.move && v.reason !== 'lost') description.append(result);
       row.append(description);
@@ -481,7 +506,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       button.append(thumbnail);
       button.setAttribute('aria-label', entryTitle(v) + ' photo');
       button.onclick = () => openPhoto(reviewVisits[index]);
-      row.append(button);
+      row.append(button, areaIcon(v));
       $('visits').append(row);
       if (previous?.move) {
         const move = document.createElement('button');
@@ -495,8 +520,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
             move.append(direction);
           }
           const name = document.createElement('span');
-          name.style.setProperty('--area', zone.color);
-          name.textContent = zone.area;
+          name.append(areaIcon(zone), zone.area);
           move.append(name);
         }
         $('visits').append(move);

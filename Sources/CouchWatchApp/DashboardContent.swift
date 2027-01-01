@@ -107,7 +107,9 @@ struct DashboardReply {
         for watch in watches {
             let report = SessionReview(watch, visits: groups[watch.id] ?? [], now: now)
             let summaries: [[String:Any]] = report.breakdown.map { item in
-                ["id": item.id, "name": item.name, "color": String(format: "#%06X", item.color ?? 0x849095),
+                let icon = item.icon?.rawValue ?? ""
+                return ["id": item.id, "name": item.name, "icon": icon,
+                 "color": String(format: "#%06X", item.color ?? 0x849095),
                  "seconds": Int(item.seconds), "fraction": item.fraction ?? -1]
             }
             var details: [String:Any] = ["id": watch.id.uuidString, "start": watch.start.timeIntervalSince1970,
@@ -139,7 +141,7 @@ struct DashboardReply {
                 let event = row.interval
                 let visit = row.entry.visit
                 visits.append(["id": visit.id.uuidString, "session": watch.id.uuidString,
-                    "area": visit.area.name, "color": String(format: "#%06X", visit.area.color),
+                    "area": visit.area.name, "icon": visit.area.icon.rawValue, "color": String(format: "#%06X", visit.area.color),
                     "start": visit.start.timeIntervalSince1970, "end": visit.end?.timeIntervalSince1970 ?? 0,
                     "entryTitle": row.entry.title, "outcome": row.outcome?.outcomeLabel ?? "In progress",
                     "gapDuration": row.gapDuration ?? "",
@@ -179,7 +181,7 @@ struct DashboardReply {
             } else {
                 status["defaultMinutes"] = controller.minutes
                 status["entryAlerts"] = grant.areas.map { area -> [String:Any] in
-                    ["id": area.id.uuidString, "name": area.name,
+                    ["id": area.id.uuidString, "name": area.name, "icon": area.icon.rawValue,
                      "color": String(format: "#%06X", area.color),
                      "enabled": controller.alerts.areaIDs.contains(area.id)]
                 }

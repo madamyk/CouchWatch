@@ -9,6 +9,20 @@ final class AreaTests: XCTestCase {
     let base = Date(timeIntervalSince1970: 1_800_000_000)
     func t(_ seconds: Double) -> Date { base.addingTimeInterval(seconds) }
 
+    func testSavedIconAndLegacyAreaDefaults() throws {
+        var area = bed
+        area.icon = .dogBed
+        let data = try JSONEncoder().encode(area)
+        XCTAssertEqual(try JSONDecoder().decode(WatchArea.self, from: data), area)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacy.removeValue(forKey: "icon")
+        let oldData = try JSONSerialization.data(withJSONObject: legacy)
+        XCTAssertEqual(try JSONDecoder().decode(WatchArea.self, from: oldData), bed)
+        XCTAssertEqual(WatchArea.couch.icon, .dot)
+        XCTAssertEqual(bed.icon, .dot)
+        XCTAssertEqual(AreaIcon.allCases.first, .dot)
+    }
+
     func testDrawingAndResizing() {
         let size = CGSize(width: 800, height: 400)
         let seat = Seat.drawing(from: CGPoint(x: 600, y: 300), to: CGPoint(x: 200, y: 100), in: size)

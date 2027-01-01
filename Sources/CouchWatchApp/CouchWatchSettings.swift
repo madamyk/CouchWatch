@@ -352,7 +352,7 @@ struct EntryAlertToggle: View {
             set: { monitor.setEntryAlert(for: area.id, enabled: $0) }
         )) {
             HStack(spacing: 8) {
-                Circle().fill(Accent(area.color).color).frame(width: 11, height: 11)
+                AreaMarker(area)
                     .frame(width: 20).accessibilityHidden(true)
                 Text(area.name).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
             }.frame(maxWidth: .infinity, alignment: .leading)

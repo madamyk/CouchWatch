@@ -129,6 +129,7 @@ public struct SessionReview {
         public let id: String
         public let name: String
         public let color: Int?
+        public let icon: AreaIcon?
         public let seconds: TimeInterval
         public let fraction: Double?
     }
@@ -193,17 +194,17 @@ public struct SessionReview {
         }
         outside = Self.outsideSpans(session.outside ?? [], chart: chart)
         var categories = summaries.map {
-            Category(id: $0.id.uuidString, name: $0.area.name, color: $0.area.color, seconds: $0.seconds, fraction: $0.fraction)
+            Category(id: $0.id.uuidString, name: $0.area.name, color: $0.area.color, icon: $0.area.icon, seconds: $0.seconds, fraction: $0.fraction)
         }
         if !session.estimated {
             let other = outside.reduce(0) { $0 + $1.duration }
             let missing = max(0, span - chart.total - other)
             if session.outside != nil {
-                categories.append(Category(id: "outside", name: "Other place", color: Self.outsideColor,
+                categories.append(Category(id: "outside", name: "Other place", color: Self.outsideColor, icon: nil,
                                            seconds: other, fraction: span > 0 ? other / span : 0))
             }
             categories.append(Category(id: "unknown", name: session.outside == nil ? "Other time" : "Not detected",
-                                       color: nil, seconds: missing, fraction: span > 0 ? missing / span : 0))
+                                       color: nil, icon: nil, seconds: missing, fraction: span > 0 ? missing / span : 0))
         }
         breakdown = categories
         var rows: [Activity] = []

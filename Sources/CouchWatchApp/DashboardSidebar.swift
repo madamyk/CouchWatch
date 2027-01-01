@@ -101,9 +101,7 @@ struct DashboardPanel<Controls: View>: View {
                         Text("Watch areas").font(.headline)
                         ForEach(standby.areas) { area in
                             HStack(spacing: 8) {
-                                Circle().fill(Accent(area.color).color)
-                                    .overlay(Circle().strokeBorder(.primary.opacity(0.18)))
-                                    .frame(width: 16, height: 16).frame(width: 20)
+                                AreaMarker(area, size: 19).frame(width: 20)
                                 Text(area.name).fontWeight(.medium)
                             }
                             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
@@ -166,7 +164,9 @@ struct DashboardPanel<Controls: View>: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(report.visibleCategories) { stat in
                     HStack(spacing: 7) {
-                        if let color = stat.color {
+                        if let icon = stat.icon, let color = stat.color {
+                            AreaMarker(icon: icon, color: color)
+                        } else if let color = stat.color {
                             Circle().fill(Accent(color).color).frame(width: 9, height: 9)
                                 .overlay(Circle().strokeBorder(.primary.opacity(0.18)))
                         } else {
@@ -226,8 +226,7 @@ struct DashboardPanel<Controls: View>: View {
         let color = Accent(sighting.area.color).color
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
-                Circle().fill(color).frame(width: 9, height: 9)
-                    .overlay(Circle().strokeBorder(.primary.opacity(0.18)))
+                AreaMarker(sighting.area)
                 Text(sighting.area.name).fontWeight(.semibold).lineLimit(1)
                 if let score = sighting.dogScore {
                     Text("\(sighting.animalName ?? "Pet") \(score.formatted(.percent.precision(.fractionLength(1))))")
@@ -315,7 +314,7 @@ struct VisitRows: View {
                 .overlay(alignment: .leading) {
                     VStack(spacing: 0) {
                         Rectangle().fill(row.id == activity.last?.id ? .clear : line).frame(width: 2)
-                        dot(row.entry.visit.area, size: 11)
+                        AreaMarker(row.entry.visit.area).padding(.vertical, 2)
                         Rectangle().fill(row.id == activity.first?.id ? .clear : line).frame(width: 2)
                     }
                     .frame(width: 14)
@@ -325,10 +324,10 @@ struct VisitRows: View {
                 if let from = row.entry.movedFrom {
                     Button { select(row.entry) } label: {
                         HStack(spacing: 6) {
-                            dot(from)
+                            AreaMarker(from, size: 14)
                             Text(from.name)
                             Text("to").foregroundStyle(.secondary).fixedSize()
-                            dot(row.entry.visit.area)
+                            AreaMarker(row.entry.visit.area, size: 14)
                             Text(row.entry.visit.area.name)
                         }
                         .lineLimit(1).font(.callout.weight(.semibold))
@@ -377,11 +376,6 @@ struct VisitRows: View {
         .allowsHitTesting(false)
     }
 
-    private func dot(_ area: WatchArea, size: CGFloat = 8) -> some View {
-        Circle().fill(Accent(area.color).color)
-            .overlay(Circle().strokeBorder(.primary.opacity(0.15)))
-            .frame(width: size, height: size)
-    }
 }
 
 private struct VisitRow: View {

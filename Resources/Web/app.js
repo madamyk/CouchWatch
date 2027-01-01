@@ -518,7 +518,7 @@ async function saveEntryAlert(id, input) {
 function renderEntryAlerts(data, busy) {
   const areas = setupToken(data) ? data.entryAlerts || [] : [];
   $('entryAlerts').hidden = !areas.length;
-  const layout = JSON.stringify([setupToken(data), areas.map(a => [a.id, a.name, a.color])]);
+  const layout = JSON.stringify([setupToken(data), areas.map(a => [a.id, a.name, a.color, a.icon])]);
   if (entryLayout !== layout) {
     entryLayout = layout;
     entryInputs.clear();
@@ -526,8 +526,6 @@ function renderEntryAlerts(data, busy) {
     for (const area of areas) {
       const row = document.createElement('label');
       row.className = 'setting';
-      const dot = document.createElement('span');
-      dot.style.backgroundColor = area.color;
       const name = document.createElement('span');
       name.textContent = area.name;
       const input = document.createElement('input');
@@ -536,7 +534,7 @@ function renderEntryAlerts(data, busy) {
       input.setAttribute('role', 'switch');
       input.onchange = () => saveEntryAlert(area.id, input);
       entryInputs.set(area.id, input);
-      row.append(dot, name, input);
+      row.append(areaIcon(area), name, input);
       $('entryRows').append(row);
     }
   }

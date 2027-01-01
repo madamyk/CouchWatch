@@ -1,17 +1,33 @@
 import Foundation
 import CoreGraphics
 
+public enum AreaIcon: String, CaseIterable, Codable {
+    case dot, couch, bed, armchair, dogBed, paw
+}
+
 public struct WatchArea: Codable, Equatable, Identifiable {
     public let id: UUID
     public var name: String
     public var color: Int
     public var seat: Seat
+    public var icon: AreaIcon
 
-    public init(id: UUID = UUID(), name: String, color: Int, seat: Seat) {
+    public init(id: UUID = UUID(), name: String, color: Int, seat: Seat, icon: AreaIcon = .dot) {
         self.id = id
         self.name = name
         self.color = color
         self.seat = seat
+        self.icon = icon
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let icon = try values.decodeIfPresent(String.self, forKey: .icon)
+        try self.init(id: values.decode(UUID.self, forKey: .id),
+                      name: values.decode(String.self, forKey: .name),
+                      color: values.decode(Int.self, forKey: .color),
+                      seat: values.decode(Seat.self, forKey: .seat),
+                      icon: icon.flatMap(AreaIcon.init(rawValue:)) ?? .dot)
     }
 
     public static let couch = WatchArea(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,

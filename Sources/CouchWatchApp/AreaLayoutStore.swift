@@ -44,7 +44,7 @@ struct AreaLayoutStore {
             return Layout(areas: areas)
         }
         let old = areas[index]
-        areas[index] = WatchArea(name: old.name, color: old.color, seat: old.seat)
+        areas[index] = WatchArea(name: old.name, color: old.color, seat: old.seat, icon: old.icon)
         // Migrating another camera must not change the last selected layout
         // or move its alert to this camera.
         if let encoded = try? JSONEncoder().encode(areas) {

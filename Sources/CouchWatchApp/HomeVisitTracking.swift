@@ -3,7 +3,6 @@ import CouchWatch
 
 struct HomeVisitTracking: View {
     @ObservedObject var monitor: Monitor
-    @Environment(\.dogPalette) private var palette
     @State private var hovering = false
     @State private var reading = false
     @State private var presented = false
@@ -37,14 +36,12 @@ struct HomeVisitTracking: View {
     private var areaCount: some View {
         let areas = monitor.savedAreas
         return HStack(spacing: 8) {
-            HStack(spacing: -3) {
+            HStack(spacing: 3) {
                 ForEach(areas.prefix(3)) { area in
-                    Circle().fill(Accent(area.color).color)
-                        .overlay(Circle().strokeBorder(palette.surface, lineWidth: 1))
-                        .frame(width: 11, height: 11)
+                    AreaMarker(area, size: 14)
                 }
             }
-            .frame(width: 20)
+            .frame(minWidth: 20)
             .accessibilityHidden(true)
             Text(areas.count == 1 ? "1 area defined" : "\(areas.count) areas defined")
                 .font(.callout).foregroundStyle(.primary.opacity(0.74))
@@ -87,9 +84,7 @@ struct SavedAreaDetails: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(areas) { area in
                 HStack(spacing: 7) {
-                    Circle().fill(Accent(area.color).color)
-                        .overlay(Circle().strokeBorder(.primary.opacity(0.18)))
-                        .frame(width: 9, height: 9)
+                    AreaMarker(area, size: 15)
                     Text(area.name).font(.callout.weight(.medium)).lineLimit(1).help(area.name)
                 }
             }

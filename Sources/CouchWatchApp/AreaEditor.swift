@@ -23,6 +23,106 @@ extension Monitor {
     }
 }
 
+private extension AreaIcon {
+    var title: String { self == .dogBed ? "Dog bed" : rawValue.capitalized }
+
+    // A low bolster with a recessed cushion. Match the silhouette on the phone.
+    static let cushion: NSImage = {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+            <path fill-rule="evenodd" d="M0 11 C0 5 5 3 12 3 S24 5 24 11 V15 C24 20 18 21 12 21 S0 20 0 15 Z M3 11 C3 6 21 6 21 11 C21 12 19 11 18 14 C17 18 7 18 6 14 C5 11 3 12 3 11 Z M6.5 11.5 C9 9.5 15 9.5 17.5 11.5 Q16 13 16 14 Q12 16 8 14 Q8 13 6.5 11.5 Z"/>
+        </svg>
+        """
+        return NSImage(data: Data(svg.utf8)) ?? NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: nil)!
+    }()
+
+    var image: Image {
+        switch self {
+        case .dot: Image(systemName: "circle.fill")
+        case .couch: Image(systemName: "sofa.fill")
+        case .bed: Image(systemName: "bed.double.fill")
+        case .armchair: Image(systemName: "chair.lounge.fill")
+        case .dogBed: Image(nsImage: Self.cushion).renderingMode(.template)
+        case .paw: Image(systemName: "pawprint.fill")
+        }
+    }
+}
+
+struct AreaMarker: View {
+    let icon: AreaIcon
+    let color: Int
+    var size: CGFloat = 16
+
+    init(_ area: WatchArea, size: CGFloat = 16) {
+        self.init(icon: area.icon, color: area.color, size: size)
+    }
+
+    init(icon: AreaIcon, color: Int, size: CGFloat = 16) {
+        self.icon = icon
+        self.color = color
+        self.size = size
+    }
+
+    var body: some View {
+        icon.image.resizable().scaledToFit()
+            .foregroundStyle(Accent(color).color)
+            .frame(width: size, height: size)
+            .scaleEffect(icon == .dot ? 0.65 : 1)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct AreaAppearancePicker: View {
+    @Binding var area: WatchArea
+    let select: () -> Void
+    @State private var showing = false
+
+    var body: some View {
+        Button {
+            select()
+            showing = true
+        } label: {
+            HStack(spacing: 3) {
+                AreaMarker(area, size: 16).frame(width: 20)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+            }.frame(height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Icon and color for " + area.name)
+        .accessibilityValue(area.icon.title)
+        .help("Choose area icon and color")
+        .popover(isPresented: $showing) {
+            VStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    ForEach(AreaIcon.allCases, id: \.self) { icon in
+                        let selected = area.icon == icon
+                        let tint = Accent(area.color).color
+                        Button {
+                            area.icon = icon
+                            showing = false
+                        } label: {
+                            AreaMarker(icon: icon, color: area.color, size: 16)
+                                .frame(width: 34, height: 34)
+                                .background(tint.opacity(selected ? 0.18 : 0), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? tint : .clear))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(icon.title)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help(icon.title)
+                    }
+                }
+                Divider()
+                ColorPicker("Area color", selection: Binding(
+                    get: { Accent(area.color).color },
+                    set: { if let color = Accent($0) { area.color = color.value } }
+                ), supportsOpacity: false)
+            }.padding(12).fixedSize()
+        }
+    }
+}
+
 struct AreaEditor: View {
     @ObservedObject var monitor: Monitor
     @Environment(\.dogPalette) private var palette
@@ -74,15 +174,7 @@ struct AreaEditor: View {
                     let selected = id == monitor.selectedArea && !monitor.drawing
                     let highlight = Accent(area.color).readable(dark: palette.dark).color
                     HStack(spacing: 8) {
-                        ColorPicker("Area color", selection: Binding(
-                            get: { Accent(area.color).color },
-                            set: { if let color = Accent($0) { area.color = color.value } }
-                        ), supportsOpacity: false)
-                        .labelsHidden()
-                        .frame(width: 16, height: 16).clipShape(Circle())
-                        .overlay(Circle().strokeBorder(.primary.opacity(0.18)).allowsHitTesting(false))
-                        .frame(width: 20, height: 20).contentShape(Rectangle())
-                        .help("Choose area color")
+                        AreaAppearancePicker(area: $area) { select(id) }
                         TextField("Area name", text: Binding(get: { area.name },
                             set: { area.name = String($0.prefix(24)) }))
                             .textFieldStyle(.plain).fontWeight(.medium)
@@ -232,7 +324,12 @@ struct AreaOverlay: View {
         let width = min(140, size.width)
         let y = bounds.minY >= 33 ? bounds.minY - 19
             : bounds.maxY + 33 <= size.height ? bounds.maxY + 19 : bounds.minY + 19
-        Text(area.name).font(.caption.bold()).lineLimit(1).foregroundStyle(color.foreground)
+        HStack(spacing: 4) {
+            if area.icon != .dot {
+                area.icon.image.resizable().scaledToFit().frame(width: 14, height: 14)
+            }
+            Text(area.name)
+        }.font(.caption.bold()).lineLimit(1).foregroundStyle(color.foreground)
             .padding(.horizontal, editing ? 8 : 9).padding(.vertical, 4)
             .background(color.color, in: Capsule())
             .shadow(color: .black.opacity(0.24), radius: 3, y: 1)

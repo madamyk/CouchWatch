@@ -316,7 +316,9 @@ struct SessionTimeline: View {
                 ForEach(categories) { stat in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 7) {
-                            if let color = stat.color {
+                            if let icon = stat.icon, let color = stat.color {
+                                AreaMarker(icon: icon, color: color)
+                            } else if let color = stat.color {
                                 Circle().fill(Accent(color).color).frame(width: 10, height: 10)
                                     .overlay(Circle().strokeBorder(.primary.opacity(0.15)))
                             } else {
