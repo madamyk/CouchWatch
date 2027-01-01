@@ -23,9 +23,9 @@ const document = {
   addEventListener(name, callback) { events[name] = callback; }
 };
 let paired = false, offline = false, rejectSave = false;
-let delayDetail;
+let delayDetail, delayVolume;
 const state = {
-  dashboardVersion:'active', interval: 5, canTrack: true, icon: '/apple-touch-icon.png?v=FD90BC', accent: '#FD90BC', title:'CouchWatch', sessions:[], watch: 'first', csrf: 'test-token', live: '', visits: [], fresh: true,
+  talkVolume:60, dashboardVersion:'active', interval: 5, canTrack: true, icon: '/apple-touch-icon.png?v=FD90BC', accent: '#FD90BC', title:'CouchWatch', sessions:[], watch: 'first', csrf: 'test-token', live: '', visits: [], fresh: true,
   now: 10000, until: 13600, last: 9999, observation: 'On couch', canExtend: true
 };
 async function fetch(path, options) {
@@ -138,6 +138,14 @@ async function fetch(path, options) {
     if (!['off','2','5','10','15','30'].includes(value)) return new Response(null, {status:400});
     state.tracking = value !== 'off';
     if (state.tracking) state.interval = Number(value);
+  }
+  if (path === '/talk-volume') {
+    assert.equal(options.headers['X-View'], state.live);
+    assert.equal(options.body, undefined);
+    if (delayVolume) await delayVolume;
+    if (rejectSave) return new Response(null,{status:503});
+    state.talkVolume = Number(options.headers['X-Talk-Volume']);
+    return new Response(null,{status:204});
   }
   if (path === '/talk') {
     assert.equal(options.headers['X-View'], state.live);
@@ -382,7 +390,51 @@ await $('sound').onclick();
 // Hold, cancel, release, hit the hard limit, and leave the page mid-recording.
 assert.equal($('talkPanel').hidden, false);
 let stops = 0, clockMs = 0, recorder;
-const talk = $('talk');
+const talk = $('talk'), volume = $('talkVolume');
+assert.equal(elements.has('talkPreview'), false);
+assert.equal(elements.has('talkOutput'), false);
+const talkUI = () => [talk.disabled, talk.getAttribute('data-state'), $('talkLabel').textContent, $('talkHint').textContent];
+const idleTalk = talkUI();
+assert.equal(volume.value, '60');
+volume.value = '72';
+volume.oninput();
+await events.pageshow();
+assert.equal($('talkPercent').textContent, '72%', 'Polling does not move the slider while dragging');
+assert.equal(state.talkVolume, 60);
+let finishSave;
+delayVolume = new Promise(resolve => { finishSave = resolve; });
+const saving = volume.onchange();
+assert.deepEqual(talkUI(), idleTalk, 'Saving does not replace the talk label or instructions');
+assert.equal(volume.disabled, false);
+for (const value of ['38','56']) {
+  volume.value = value;
+  volume.oninput();
+  volume.onchange();
+}
+volume.value = '82';
+volume.oninput();
+volume.onpointercancel();
+await events.pageshow();
+assert.equal(volume.value, '56');
+assert.deepEqual(talkUI(), idleTalk);
+finishSave();
+delayVolume = null;
+await saving;
+assert.equal(state.talkVolume, 56);
+assert.deepEqual(talkUI(), idleTalk);
+assert.equal(voiceMessages.length, 0);
+state.talkVolume = 48;
+await events.pageshow();
+assert.equal(volume.value, '48', 'Mac settings sync to the iPhone');
+volume.value = '85';
+volume.oninput();
+rejectSave = true;
+await volume.onchange();
+rejectSave = false;
+assert.match($('talkPercent').textContent, /Not saved/);
+assert.deepEqual(talkUI(), idleTalk);
+assert.equal(volume.value, '48');
+assert.equal(talk.disabled, false);
 const finger = {pointerType:'touch', isPrimary:true, button:0, pointerId:3, clientX:40, clientY:20};
 talk.setPointerCapture = () => {};
 talk.getBoundingClientRect = () => ({top:0, bottom:54, left:0, right:300});
@@ -453,11 +505,23 @@ assert.equal(voiceMessages.length, 0);
 const timers = new Map();
 browser.setTimeout = (fn, delay) => { timers.set(delay, fn); return delay; };
 browser.clearTimeout = id => timers.delete(id);
+delayVolume = new Promise(resolve => { finishSave = resolve; });
+const beforeSave = talkUI();
+volume.value = '68';
+volume.oninput();
+volume.onchange();
+assert.deepEqual(talkUI(), beforeSave);
 await hold();
+assert.equal(volume.disabled, true);
 speak(500);
 assert.equal($('talkLabel').textContent, 'Recording · 10s');
 talk.onpointerup(finger);
 await setImmediate();
+assert.equal(voiceMessages.length, 0, 'Wait for the requested volume before sending');
+finishSave();
+delayVolume = null;
+await setImmediate();
+assert.equal(state.talkVolume, 68);
 assert.equal(voiceMessages[0].length,24000);
 assert.equal(voiceMessages[0][0],42);
 assert.equal($('video').muted,false);

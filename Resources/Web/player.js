@@ -3,7 +3,7 @@
 function createPlayer({$, time, request, refresh, getStatus, notice, invalidate, isCurrent}) {
   const video = $('video');
   let view, starting = false;
-  const talk = createTalk({$, request, getView:() => view, soundButton});
+  const talk = createTalk({$, request, invalidate, getView:() => view, soundButton});
 
   function playback() {
     const status = $('playback');
@@ -178,6 +178,7 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     get active() { return !!view; },
     get starting() { return starting; },
     render(data) {
+      talk.render(data.talkVolume);
       if (view && (data.live !== view.id || !data.fresh)) end(false);
       $('watch').hidden = !data.watch || !!view || starting;
       $('watch').disabled = !data.fresh;

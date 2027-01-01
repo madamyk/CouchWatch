@@ -1,12 +1,69 @@
 'use strict';
 
-function createTalk({$, request, getView, soundButton}) {
+function createTalk({$, request, invalidate, getView, soundButton}) {
   const button = $('talk'), video = $('video'), hint = $('talkHint');
   const help = 'Release to send · Auto-sends at 10 seconds';
   const rate = 24000;
-  let recording, delivery;
+  const slider = $('talkVolume');
+  let recording, delivery, editing = false, savedVolume;
+
+  function showVolume(percent) {
+    if (Number(slider.value) !== Number(percent)) slider.value = String(percent);
+    $('talkPercent').textContent = percent + '%';
+    slider.setAttribute('aria-valuetext', percent + '%');
+  }
+
+  function render(percent) {
+    if (editing || getView()?.volumeSave || delivery || recording || !Number.isInteger(percent) || percent === savedVolume) return;
+    savedVolume = percent;
+    showVolume(percent);
+  }
+
+  slider.oninput = () => {
+    editing = true;
+    showVolume(slider.value);
+  };
+  slider.onpointercancel = () => {
+    editing = false;
+    const view = getView();
+    showVolume(view?.volumeSave ? view.targetVolume : savedVolume);
+  };
+  // Keep the slider responsive while a save is in flight. Send only the
+  // latest committed value next, so slow responses can't undo a newer drag.
+  slider.onchange = () => {
+    editing = false;
+    const view = getView();
+    if (!view || delivery || recording) return;
+    view.targetVolume = Number(slider.value);
+    if (!view.volumeSave && view.targetVolume !== savedVolume) {
+      view.volumeSave = saveVolume(view);
+    }
+    return view.volumeSave;
+  };
+
+  async function saveVolume(view) {
+    try {
+      while (view.targetVolume !== savedVolume) {
+        const percent = view.targetVolume;
+        await request('/talk-volume', {'X-View':view.id, 'X-Talk-Volume':String(percent)});
+        if (view !== getView()) return false;
+        invalidate(); // Ignore an older status poll still in flight.
+        savedVolume = percent;
+      }
+      return true;
+    } catch {
+      if (view === getView() && !editing) {
+        showVolume(savedVolume);
+        $('talkPercent').textContent = 'Not saved · ' + savedVolume + '%';
+      }
+      return false;
+    } finally {
+      view.volumeSave = null;
+    }
+  }
 
   function display(label, message, state = 'idle') {
+    slider.disabled = !!(recording || delivery);
     button.setAttribute('data-state', state);
     $('talkLabel').textContent = label;
     hint.textContent = message;
@@ -82,16 +139,28 @@ function createTalk({$, request, getView, soundButton}) {
     if (delivery !== token || document.hidden || getView() !== item.view) return;
     if (!bytes) return failed(token, 'No audio captured. Check the iPhone microphone and hold again.');
     clearTimeout(token.timer);
+    if (item.volumeSave && !(await item.volumeSave)) {
+      return failed(token, 'Volume wasn’t saved. Message canceled.');
+    }
+    if (delivery !== token || document.hidden || getView() !== item.view) return;
     try {
-      await request('/talk', {'X-View':item.view.id, 'Content-Type':'application/octet-stream'}, false, bytes);
+      const headers = {'X-View':item.view.id, 'Content-Type':'application/octet-stream'};
+      const response = await request('/talk', headers, false, bytes);
       if (delivery !== token) return;
-      display('Playing on Mac', 'Room audio and sound detection pause during playback.', 'busy');
+      const duration = Number(response.headers.get('X-Playback-Ms')) || 1000 * bytes.byteLength / (rate * 2);
+      const volume = response.headers.get('X-Talk-Volume');
+      if (volume) {
+        savedVolume = Number(volume);
+        showVolume(savedVolume);
+      }
+      display('Playing on Mac',
+        volume ? 'Built-in speakers · ' + volume + '%' : 'Room audio and sound detection pause during playback.', 'busy');
       token.timer = setTimeout(() => {
         if (delivery === token) reset();
-      }, 1000 * bytes.byteLength / (rate * 2) + 150);
+      }, duration + 150);
     } catch (error) {
       failed(token, error === 409 ? 'Mac busy. Try again in a moment.' :
-        error === 503 ? 'Playback failed. Check the Mac’s sound output.' :
+        error === 503 ? 'Couldn’t play through the Mac’s built-in speakers.' :
         'Couldn’t confirm playback. Check your connection.');
     }
   }
@@ -99,6 +168,8 @@ function createTalk({$, request, getView, soundButton}) {
   function reset() {
     clearTimeout(delivery?.timer);
     delivery = null;
+    editing = false;
+    if (savedVolume != null && !getView()?.volumeSave) showVolume(savedVolume);
     button.disabled = false;
     stop();
   }
@@ -109,7 +180,7 @@ function createTalk({$, request, getView, soundButton}) {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) {
       return stop('Open the paired dashboard in Safari to use your microphone.');
     }
-    const item = recording = {view, id, restore: !video.muted, chunks:[]};
+    const item = recording = {view, id, volumeSave: view.volumeSave, restore: !video.muted, chunks:[]};
     video.muted = true;
     $('sound').disabled = true;
     if (view.audio && !view.fallback && !view.needsPlay) soundButton(view);
@@ -198,5 +269,5 @@ function createTalk({$, request, getView, soundButton}) {
   };
   window.addEventListener('blur', () => { if (recording) stop('Message canceled.'); });
   button.onblur = () => { if (typeof recording?.id === 'string') stop('Message canceled.'); };
-  return {reset};
+  return {reset, render};
 }

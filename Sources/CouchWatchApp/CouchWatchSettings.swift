@@ -9,6 +9,7 @@ import CouchWatch
 
     func prepareToQuit(decide: (String) -> QuitChoice) -> NSApplication.TerminateReply {
         guard let monitor else { return .terminateNow }
+        monitor.remote.talk.stop()
         monitor.stop()
         if monitor.writing { return .terminateLater }
         while monitor.hasPendingSave {
@@ -277,6 +278,8 @@ struct CouchWatchSettings: View {
             }
             DisplayHint(keepAwake: monitor.keepDisplayAwake)
         }
+
+        TalkVolumeSettings(talk: monitor.remote.talk)
     }
 
     @ViewBuilder private var monitoring: some View {
@@ -300,6 +303,37 @@ struct CouchWatchSettings: View {
     private func hint(_ text: String) -> some View {
         Text(text).font(.callout).foregroundStyle(.secondary)
             .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct TalkVolumeSettings: View {
+    @ObservedObject var talk: TalkPlayback
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Talk volume").font(.headline)
+                Spacer()
+                Text("\(talk.volume)%").monospacedDigit().foregroundStyle(.secondary)
+            }
+            SettingsGroup {
+                HStack(spacing: 12) {
+                    Image(systemName: "speaker.wave.2.fill").accessibilityHidden(true)
+                    Slider(value: Binding(get: { Double(talk.volume) }, set: { talk.setVolume(Int($0.rounded())) }),
+                           in: 1...100)
+                        .accessibilityLabel("Talk volume")
+                        .accessibilityValue("\(talk.volume)%")
+                    Button { talk.preview() } label: {
+                        Label("Preview", systemImage: "play.fill")
+                    }
+                    .help("Play a short chime on the built-in speakers")
+                }
+                .disabled(talk.playing)
+            }
+            if let issue = talk.issue {
+                Text(issue).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

@@ -29,7 +29,7 @@ Downloads can continue while monitoring. CouchWatch blocks update restarts durin
 
 ## Settings
 
-Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Monitoring continues while Settings is open. Return to Camera to see the live preview. General includes your dog’s name, appearance, Dock visibility and display settings. Monitoring includes visit tracking, the check interval, sound detection, iPhone notifications and saved media.
+Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Monitoring continues while Settings is open. Return to Camera to see the live preview. General includes your dog’s name, appearance, Dock visibility, display settings and talk volume. Monitoring includes visit tracking, the check interval, sound detection, iPhone notifications and saved media.
 
 ![General and Monitoring settings side by side, with theme previews, detection intervals and iPhone alerts](docs/images/settings.png)
 
@@ -126,7 +126,11 @@ On the Mac, **iPhone → Options → Sound for live checks** defaults to **With 
 
 Choose **Watch live** on the paired iPhone. Press **Hold to talk** below the video and allow Safari to use the microphone. If the permission prompt interrupts the first hold, press again. Wait for **Recording**, speak, then release to send. Slide off the button to cancel. Messages send automatically at 10 seconds. Keep the live check open until playback finishes. Closing the live preview stops playback.
 
-Before leaving, check the Mac’s selected sound output and volume. Disconnect headphones if you want to use the built-in speakers. The Mac can be locked with the display off as long as it stays awake. Talking works even with live room sound and dog sound detection turned off.
+Set **Talk volume** below **Hold to talk** or in **Settings → General → Talk volume** on the Mac. Both sliders share one setting on the Mac, starting at 60%. Click **Preview** in Mac settings to play a short chime. A preview doesn’t record a message or add an Activity marker.
+
+Messages and previews use the Mac’s built-in speakers even when headphones are selected. CouchWatch temporarily sets the speaker volume and unmutes the speakers, then restores both settings when playback finishes or stops. Other sounds playing through those speakers share the temporary volume. If the built-in speakers are unavailable, playback fails without switching to another output.
+
+The Mac can be locked with the display off as long as it stays awake. Talking works even with live room sound and dog sound detection turned off.
 
 CouchWatch mutes the iPhone’s room audio while recording. During playback and for a short time afterward, the Mac feeds silence to live audio, dog sound detection and saved clips. Dog sounds during that time can be missed. Voice messages travel over the paired HTTPS connection and stay in memory only. A microphone marker in **Activity → Sounds** shows when playback started on the Mac. Select it to see **You spoke** and the timestamp. Only the timestamp is saved with the session.
 

@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 
 // The wire format is always mono signed 16-bit little-endian PCM. The Mac
 // constructs the WAV header itself, so length alone bounds playback duration.
@@ -60,46 +61,118 @@ final class PlaybackGate {
 
 protocol VoicePlayer: AnyObject {
     var isPlaying: Bool { get }
+    var duration: TimeInterval { get }
+    var currentDevice: String? { get set }
+    func prepareToPlay() -> Bool
     func play() -> Bool
     func stop()
 }
 extension AVAudioPlayer: VoicePlayer {}
 
-@MainActor final class TalkPlayback {
+@MainActor final class TalkPlayback: ObservableObject {
     let gate = PlaybackGate()
+    private let defaults: UserDefaults
+    private let findSpeakers: () -> TalkSpeakers?
     private let makePlayer: (Data) throws -> VoicePlayer
-    private var current: VoicePlayer?
     private var completion: Task<Void, Never>?
+    private var current: VoicePlayer?
+    private var restore: (() -> Bool)?
+    @Published private(set) var volume: Int
+    @Published private(set) var playing = false
+    @Published private(set) var issue: String?
 
-    init(makePlayer: @escaping (Data) throws -> VoicePlayer = { try AVAudioPlayer(data: $0) }) {
+    init(defaults: UserDefaults = .standard, findSpeakers: @escaping () -> TalkSpeakers? = { BuiltInSpeakers.find() },
+         makePlayer: @escaping (Data) throws -> VoicePlayer = { try AVAudioPlayer(data: $0) }) {
+        self.defaults = defaults
+        self.findSpeakers = findSpeakers
         self.makePlayer = makePlayer
+        let saved = defaults.integer(forKey: "talkVolume")
+        volume = (1...100).contains(saved) ? saved : 60
+    }
+
+    func setVolume(_ percent: Int) {
+        guard (1...100).contains(percent), volume != percent else { return }
+        volume = percent
+        defaults.set(percent, forKey: "talkVolume")
     }
 
     func play(_ pcm: Data) -> Response {
         guard VoiceMessage.valid(bytes: pcm.count) else { return Response(400) }
+        return start(SoundClipBuffer.monoWave(pcm, rate: VoiceMessage.rate))
+    }
+
+    @discardableResult func preview() -> Response {
+        let sound = URL(fileURLWithPath: "/System/Library/Sounds/Glass.aiff")
+        return start(try? Data(contentsOf: sound))
+    }
+
+    private func start(_ data: Data?) -> Response {
         guard current == nil else { return Response(409) }
-        let wave = SoundClipBuffer.monoWave(pcm, rate: VoiceMessage.rate)
-        guard let player = try? makePlayer(wave) else { return Response(503) }
-        gate.begin()
-        guard player.play() else { gate.end(); return Response(503) }
-        current = player
-        let duration = Double(pcm.count) / Double(VoiceMessage.bytesPerSecond)
-        completion = Task { [weak self] in
-            let deadline = ContinuousClock.now + .seconds(duration + 1)
-            repeat {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            } while player.isPlaying && ContinuousClock.now < deadline
-            self?.stop()
+        if restore != nil { stop() }
+        guard restore == nil else { return Response(503) }
+        guard let data, let player = try? makePlayer(data), let speakers = findSpeakers(),
+              let original = speakers.volume, (0...1).contains(original), let muted = speakers.muted else {
+            return failed()
         }
-        return Response(204)
+        // Pin this player only. Never change the default output or fall back to headphones.
+        player.currentDevice = speakers.uid
+        guard player.prepareToPlay(), player.currentDevice == speakers.uid else { return failed() }
+        gate.begin()
+        current = player
+        restore = {
+            let restoredVolume = speakers.setVolume(original)
+            let restoredMute = speakers.setMuted(muted)
+            return restoredVolume && restoredMute
+        }
+        guard speakers.setVolume(Float(volume) / 100), speakers.setMuted(false),
+              player.play() else { return failed() }
+        playing = true
+        issue = nil
+        let deadline = ContinuousClock.now + .seconds(player.duration + 1)
+        completion = Task {
+            repeat {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            } while player.isPlaying && player.currentDevice == speakers.uid && ContinuousClock.now < deadline
+            stop()
+        }
+        var response = Response(204)
+        response.fields["X-Talk-Volume"] = String(volume)
+        response.fields["X-Playback-Ms"] = String(Int(ceil(player.duration * 1000)))
+        return response
+    }
+
+    private func failed() -> Response {
+        issue = "Couldn’t play through the built-in speakers."
+        stop()
+        return Response(503)
     }
 
     func stop() {
-        guard let player = current else { return }
         completion?.cancel()
         completion = nil
-        player.stop()
-        current = nil
-        gate.end()
+        if let player = current {
+            player.stop()
+            current = nil
+            gate.end()
+            playing = false
+        }
+        guard let restore else { return }
+        if restore() {
+            self.restore = nil
+            return
+        }
+        // Keep the original snapshot until both writes succeed. A device can
+        // reject a write briefly while Core Audio is reconfiguring its route.
+        completion = Task {
+            for delay in [100, 300, 600] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                if restore() {
+                    self.restore = nil
+                    return
+                }
+            }
+            issue = "Couldn’t restore the built-in speaker settings. Check Sound on your Mac."
+            diagnostic(.connection, "Could not restore speaker volume or mute")
+        }
     }
 }

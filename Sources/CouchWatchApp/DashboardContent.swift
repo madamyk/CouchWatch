@@ -46,6 +46,7 @@ struct DashboardReply {
         status["dashboardVersion"] = dashboardVersion
         status["savePending"] = startController?.hasPendingSave == true
         status["version"] = AppVersion.label
+        status["talkVolume"] = remote.talk.volume
         status["visitIndicator"] = observation.indicator?.rawValue
         status["title"] = monitor.header
         status["canTrack"] = monitor.canTrack

@@ -107,7 +107,7 @@ extension Monitor: RemoteWatch {}
          makeServer: @escaping ServerFactory = { try LoopbackServer(port: $0, handle: $1) },
          checkAudioAuthorization: @escaping () -> Bool = { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
          makeView: (() -> LiveCapture)? = nil) {
-        self.talk = talk ?? TalkPlayback()
+        self.talk = talk ?? TalkPlayback(defaults: defaults)
         self.checkAudioAuthorization = checkAudioAuthorization
         self.defaults = defaults
         // Honor explicit choices made with the original on/off switch.
@@ -600,11 +600,17 @@ extension Monitor: RemoteWatch {}
             switch path {
             case "/push/enable", "/push/check", "/push/disable", "/push/test", "/push/mute":
                 return DashboardReply(push.configure(request, session: startController?.currentSessionID))
-            case "/talk":
+            case "/talk", "/talk-volume":
                 guard monitor.phase == .armed, monitor.fresh,
                       request.headers["x-watch"] == monitor.watchID else { return DashboardReply(409) }
                 guard let live, request.headers["x-view"] == live.lease.id,
                       live.lease.valid() else { return DashboardReply(410) }
+                if path == "/talk-volume" {
+                    guard let raw = request.headers["x-talk-volume"], let percent = Int(raw),
+                          String(percent) == raw, (1...100).contains(percent) else { return DashboardReply(400) }
+                    talk.setVolume(percent)
+                    return DashboardReply(204)
+                }
                 let response = talk.play(request.body)
                 if response.status == 204 { startController?.recordTalk(at: Date()) }
                 return DashboardReply(response)

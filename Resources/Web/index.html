@@ -127,6 +127,11 @@
             <span id="talkLabel">Hold to talk</span>
           </button>
           <p id="talkHint" role="status"></p>
+          <div class="row" id="talkLevels">
+            <label for="talkVolume">Talk volume</label>
+            <output id="talkPercent" for="talkVolume"></output>
+          </div>
+          <input type="range" id="talkVolume" min="1" max="100" step="1">
         </div>
       </div>
       <div class="row" id="controls">

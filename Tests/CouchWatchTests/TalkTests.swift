@@ -5,11 +5,39 @@ import CouchWatch
 
 final class TalkTests: XCTestCase {
     final class Player: VoicePlayer {
+        var duration = 0.5
+        var currentDevice: String?
+        var canRoute = true
+        func prepareToPlay() -> Bool {
+            if !canRoute { currentDevice = "headphones" }
+            return true
+        }
         var isPlaying = false
         var starts = 0
         var available = true
         func play() -> Bool { starts += 1; isPlaying = available; return available }
         func stop() { isPlaying = false }
+    }
+
+    final class Speakers: TalkSpeakers {
+        let uid = "internal"
+        var volume: Float? = 0.125
+        var muted: Bool? = true
+        var rejectUnmute = false
+        var rejectNextVolume = false
+        var writes = 0
+        func setVolume(_ value: Float) -> Bool {
+            writes += 1
+            if rejectNextVolume { rejectNextVolume = false; return false }
+            volume = value
+            return true
+        }
+        func setMuted(_ value: Bool) -> Bool {
+            writes += 1
+            guard value || !rejectUnmute else { return false }
+            muted = value
+            return true
+        }
     }
 
     private func message(_ pcm: Data, path: String = "/talk", method: String = "POST",
@@ -60,12 +88,13 @@ final class TalkTests: XCTestCase {
     @MainActor func testOnlyCurrentPairedLiveViewPlaysAndEndStops() async throws {
         let player = Player()
         var wave = Data()
-        let playback = TalkPlayback { wave = $0; return player }
-        let remote = Remote(access: Access(host:"mac.example.ts.net", login:"owner@example.com"),
-                            talk: playback, makeView: { LiveCapture() })
+        let speakers = Speakers()
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        let playback = TalkPlayback(defaults: defaults, findSpeakers: { speakers }) { wave = $0; return player }
+        let remote = Remote(access: Access(host:"mac.example.ts.net", login:"owner@example.com"),
+                            defaults: defaults, talk: playback, makeView: { LiveCapture() })
         let history = try History(path: ":memory:")
         let camera = SimulatedCamera()
         let watch = Monitor(defaults: defaults, history: history, camera: camera, remote: remote)
@@ -88,7 +117,31 @@ final class TalkTests: XCTestCase {
         XCTAssertEqual(try play(["X-CSRF":""]), 401)
         XCTAssertEqual(try play(["X-Watch":"old"]), 409)
         XCTAssertEqual(try play(["X-View":"old"]), 410)
+        func control(_ path: String, _ fields: [String:String] = [:]) throws -> Int {
+            remote.respond(try XCTUnwrap(message(Data(), path: path,
+                fields: headers.merging(fields) { _, v in v }))).status
+        }
+        XCTAssertEqual(try control("/talk-volume", ["X-CSRF":""]), 401)
+        XCTAssertEqual(try control("/talk-volume", ["X-Watch":"old"]), 409)
+        XCTAssertEqual(try control("/talk-volume", ["X-View":"old"]), 410)
+        XCTAssertEqual(try control("/talk-preview"), 404)
+        for invalid in ["", "-1", "0", "050", "70.1", "101"] {
+            XCTAssertEqual(try control("/talk-volume", ["X-Talk-Volume":invalid]), 400)
+        }
+        XCTAssertEqual(playback.volume, 60)
+        XCTAssertEqual(try control("/talk-volume", ["X-Talk-Volume":"72"]), 204)
+        XCTAssertEqual(TalkPlayback(defaults: defaults).volume, 72)
+        XCTAssertEqual(speakers.writes, 0)
         XCTAssertEqual(player.starts, 0)
+        XCTAssertEqual(playback.preview().status, 204)
+        XCTAssertGreaterThan(try AVAudioPlayer(data: wave).duration, 0)
+        XCTAssertEqual(player.currentDevice, speakers.uid)
+        XCTAssertEqual(speakers.volume, 0.72)
+        XCTAssertEqual(speakers.muted, false)
+        XCTAssertEqual(try play(), 409)
+        playback.stop()
+        XCTAssertEqual(speakers.volume, 0.125)
+        XCTAssertEqual(speakers.muted, true)
         player.available = false
         XCTAssertEqual(try play(), 503)
         XCTAssertTrue(try XCTUnwrap(watch.sessions.first).sounds.isEmpty)
@@ -98,7 +151,9 @@ final class TalkTests: XCTestCase {
         XCTAssertTrue(playback.gate.muted())
         XCTAssertTrue(player.isPlaying)
         XCTAssertEqual(try play(), 409)
-        XCTAssertEqual(player.starts, 2)
+        XCTAssertEqual(player.starts, 3)
+        XCTAssertEqual(speakers.volume, 0.72)
+        XCTAssertEqual(speakers.muted, false)
         let session = try XCTUnwrap(watch.sessions.first)
         XCTAssertEqual(session.sounds.map(\.kind), [.talk])
         let marker = try XCTUnwrap(session.sounds.first)
@@ -106,6 +161,7 @@ final class TalkTests: XCTestCase {
         XCTAssertNil(try history.saveSoundClip(session: session.id, episode: marker.time, wav: pcm.prefix(100)))
         let data = remote.respond(try XCTUnwrap(message(Data(), path: "/status", method: "GET", fields: headers))).data
         let dashboard = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String:Any])
+        XCTAssertEqual(dashboard["talkVolume"] as? Int, 72)
         let sessions = try XCTUnwrap(dashboard["sessions"] as? [[String:Any]])
         let timeline = try XCTUnwrap(sessions.first?["sounds"] as? [[String:Any]])
         XCTAssertEqual(timeline.first?["talk"] as? Bool, true)
@@ -116,6 +172,8 @@ final class TalkTests: XCTestCase {
         XCTAssertEqual(decoded.duration, 10, accuracy: 0.001)
         XCTAssertEqual(decoded.numberOfChannels, 1)
         remote.endLive()
+        XCTAssertEqual(speakers.volume, 0.125)
+        XCTAssertEqual(speakers.muted, true)
         XCTAssertFalse(player.isPlaying)
         XCTAssertFalse(playback.gate.muted(at: .now + .seconds(1)))
         XCTAssertEqual(try play(), 410)
@@ -128,10 +186,15 @@ final class TalkTests: XCTestCase {
 
     @MainActor func testFinishAndFailureReleaseGate() async throws {
         let player = Player()
-        let playback = TalkPlayback { _ in player }
+        let speakers = Speakers()
+        let playback = TalkPlayback(findSpeakers: { speakers }) { _ in player }
         let pcm = Data(count: 9600)
         player.available = false
         XCTAssertEqual(playback.play(pcm).status, 503)
+        XCTAssertEqual(speakers.volume, 0.125)
+        XCTAssertEqual(speakers.muted, true)
+        speakers.volume = 0.9
+        speakers.muted = false
         XCTAssertFalse(playback.gate.muted(at: .now + .seconds(1)))
         player.available = true
         XCTAssertEqual(playback.play(pcm).status, 204)
@@ -139,8 +202,46 @@ final class TalkTests: XCTestCase {
         for _ in 0..<50 where playback.gate.muted(at: .now + .seconds(1)) {
             try await Task.sleep(for: .milliseconds(10))
         }
+        XCTAssertEqual(speakers.volume, 0.9)
+        XCTAssertEqual(speakers.muted, false)
         XCTAssertEqual(playback.play(pcm).status, 204)
         playback.stop()
+    }
+
+    @MainActor func testTransientRestoreFailureRetainsOriginalVolume() async throws {
+        let speakers = Speakers()
+        let player = Player()
+        let playback = TalkPlayback(findSpeakers: { speakers }) { _ in player }
+        XCTAssertEqual(playback.preview().status, 204)
+        speakers.rejectNextVolume = true
+        playback.stop()
+        XCTAssertEqual(speakers.muted, true, "Even a failed volume restore must restore mute")
+        for _ in 0..<50 where speakers.volume != 0.125 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(speakers.volume, 0.125)
+        XCTAssertNil(playback.issue)
+    }
+
+    @MainActor func testRefusesWrongDeviceAndRollsBackPartialVolumeChange() {
+        let player = Player()
+        let speakers = Speakers()
+        let playback = TalkPlayback(findSpeakers: { speakers }) { _ in player }
+        player.canRoute = false
+        XCTAssertEqual(playback.preview().status, 503)
+        XCTAssertEqual(speakers.writes, 0)
+        player.canRoute = true
+        speakers.muted = nil
+        XCTAssertEqual(playback.preview().status, 503)
+        XCTAssertEqual(speakers.writes, 0)
+        speakers.muted = true
+        speakers.rejectUnmute = true
+        XCTAssertEqual(playback.preview().status, 503)
+        XCTAssertEqual(speakers.volume, 0.125)
+        XCTAssertEqual(speakers.muted, true)
+        XCTAssertEqual(player.starts, 0)
+        XCTAssertFalse(playback.playing)
+        XCTAssertFalse(playback.gate.muted(at: .now + .seconds(1)))
     }
 
     func testPlaybackSilencesDetectionClipsAndLiveAudio() throws {

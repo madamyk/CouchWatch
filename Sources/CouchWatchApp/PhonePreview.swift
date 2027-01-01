@@ -68,6 +68,7 @@ private struct PhoneWebView: NSViewRepresentable {
     private var waiting = false
     private var startedFromPhone = false
     private var live = false
+    private var talkVolume = 60
     private var interval: DetectionInterval = .five
     private var tracking = true
     private var length = 7200
@@ -120,6 +121,7 @@ private struct PhoneWebView: NSViewRepresentable {
                       "visitIndicator":running && tracking ? "checking" : "",
                       "sessions":sessions, "visits":Array(visits.reversed()),
                       "soundEnabled":barks || whimpers, "soundListening":running && (barks || whimpers), "remoteWatch":running && startedFromPhone]
+        data["talkVolume"] = talkVolume
         data["paused"] = pausedAt != nil
         data["version"] = AppVersion.label
         data["barks"] = barks
@@ -141,6 +143,10 @@ private struct PhoneWebView: NSViewRepresentable {
         if let file = assets?.response(for: path, accent: rgb) { return file }
         switch path {
         case "/status": return status()
+        case "/talk-volume":
+            guard live, let raw = request.value(forHTTPHeaderField: "X-Talk-Volume"),
+                  let percent = Int(raw), (1...100).contains(percent) else { return Response(400) }
+            talkVolume = percent
         case "/sound-detection":
             guard running, let value = request.value(forHTTPHeaderField: "X-Enabled"),
                   ["on", "off"].contains(value) else { return Response(400) }
