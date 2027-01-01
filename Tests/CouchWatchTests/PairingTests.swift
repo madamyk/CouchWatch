@@ -201,10 +201,12 @@ final class TestStorage: PairingStorage, @unchecked Sendable {
         await withCheckedContinuation { done in
             first.replace(with: pairing) { ok in XCTAssertTrue(ok); done.resume() }
         }
+        target.limitDogAlerts = true
         target.mutedUntil = Date().addingTimeInterval(3600)
         first.updatePush(target, for: pairing) { XCTAssertTrue($0) }
         XCTAssertNil(try storage.read()?.push?.mutedUntil)
         let muted = try await launch().load()
+        XCTAssertEqual(muted?.push?.limitDogAlerts, true)
         XCTAssertEqual(muted?.push?.mutedUntil, target.mutedUntil)
         // Simulate an older Keychain record that still has its own mute.
         var stale = pairing

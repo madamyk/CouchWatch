@@ -156,6 +156,7 @@ struct DashboardReply {
         status["pushEnabled"] = push.subscription != nil
         status["pushResult"] = push.result
         if let subscription = push.subscription {
+            status["limitDogAlerts"] = subscription.limitDogAlerts == true
             status["pushID"] = subscription.id.uuidString
             let current = startController?.currentSessionID
             status["pushSession"] = current?.uuidString

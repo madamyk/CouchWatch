@@ -518,6 +518,7 @@ function renderEntryAlerts(data, busy) {
       name.textContent = area.name;
       const input = document.createElement('input');
       input.type = 'checkbox';
+      input.setAttribute('switch', '');
       input.setAttribute('role', 'switch');
       input.onchange = () => saveEntryAlert(area.id, input);
       entryInputs.set(area.id, input);

@@ -70,6 +70,7 @@ struct PairingKeychain: PairingStorage {
     private let queue = DispatchQueue(label: "CouchWatch.pairing")
     private let key = "remote.pairingID"
     private let pushID = "remote.pushID"
+    private let alertLimit = "remote.limitDogAlerts"
     private let muteDeadline = "remote.pushMutedUntil"
     private let portKey = "remote.httpsPort"
     private let resumeKey = "remote.resume"
@@ -107,6 +108,7 @@ struct PairingKeychain: PairingStorage {
         if result.push?.id.uuidString != defaults.string(forKey: pushID) {
             result.push = nil
         } else if let deadline = defaults.object(forKey: muteDeadline) as? Date {
+            result.push?.limitDogAlerts = defaults.object(forKey: alertLimit) as? Bool
             // Older versions kept this in Keychain. An explicit unmute also
             // overrides any legacy deadline in that record.
             result.push?.mutedUntil = deadline == .distantPast ? nil : deadline
@@ -123,6 +125,7 @@ struct PairingKeychain: PairingStorage {
         let revision = subscription?.id.uuidString
         // Persist the non-secret mute synchronously with the preference change,
         // independently of queued Keychain writes and permission prompts.
+        defaults.set(subscription?.limitDogAlerts, forKey: alertLimit)
         defaults.set(subscription?.mutedUntil ?? Date.distantPast, forKey: muteDeadline)
         if let revision, revision == defaults.string(forKey: pushID) {
             completion(true)
@@ -147,6 +150,7 @@ struct PairingKeychain: PairingStorage {
         defaults.set(expected, forKey: key)
         if let value { defaults.set(Int(value.httpsPort ?? 443), forKey: portKey) }
         defaults.set(value?.push?.id.uuidString, forKey: pushID)
+        defaults.removeObject(forKey: alertLimit)
         defaults.removeObject(forKey: muteDeadline)
         if value == nil { resumeOnLaunch = false }
         queue.async { [storage] in

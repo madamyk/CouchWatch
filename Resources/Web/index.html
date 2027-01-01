@@ -77,6 +77,10 @@
         <svg viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13"/></svg>
       </button>
       <p id="alertHelp"></p>
+      <label id="limitRow" class="setting" hidden>
+        <span>Limit dog alerts to one every 5 minutes</span>
+        <input type="checkbox" switch role="switch" id="limitDogAlerts">
+      </label>
       <div id="muteChoices" hidden role="group" aria-labelledby="muteLabel">
         <strong id="muteLabel">Mute notifications</strong>
         <div class="row">
@@ -172,12 +176,12 @@
         </summary>
         <label class="setting">
           <span>Track visits<small id="trackingNote">Checks adjust to your dog’s movement</small></span>
-          <input type="checkbox" role="switch" id="tracking" aria-label="Track visits">
+          <input type="checkbox" switch role="switch" id="tracking" aria-label="Track visits">
         </label>
         <h3>Sound detection</h3>
         <div class="detectors">
-          <label class="setting"><span id="barkIcon"></span>Barking<input type="checkbox" role="switch" id="barks"></label>
-          <label class="setting"><span id="whimperIcon"></span>Whimpering &amp; howling<input type="checkbox" role="switch" id="whimpers"></label>
+          <label class="setting"><span id="barkIcon"></span>Barking<input type="checkbox" switch role="switch" id="barks"></label>
+          <label class="setting"><span id="whimperIcon"></span>Whimpering &amp; howling<input type="checkbox" switch role="switch" id="whimpers"></label>
         </div>
         <p class="hint" id="permissionHint" hidden>Allow microphone access in CouchWatch on your Mac to enable sound detection.</p>
         <div id="entryAlerts" role="group" aria-labelledby="entryTitle" hidden>

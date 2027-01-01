@@ -33,6 +33,7 @@ struct PushSubscription: Codable, Equatable, Sendable {
     let auth: Data
     let signingKey: Data
     var mutedUntil: Date? = nil
+    var limitDogAlerts: Bool? = nil
 
     // RFC 8291, single aes128gcm record. The ephemeral agreement key is
     // independent of the VAPID signing key. Never send photos or audio.
@@ -128,12 +129,19 @@ struct PushSubscription: Codable, Equatable, Sendable {
             let deadline = subscription?.mutedUntil
             cancelPending()
             subscription = PushSubscription(id: UUID(), endpoint: endpoint, receiver: receiver, auth: auth,
-                                            signingKey: key.rawRepresentation, mutedUntil: deadline)
+                                            signingKey: key.rawRepresentation, mutedUntil: deadline,
+                                            limitDogAlerts: subscription?.limitDogAlerts)
             result = nil
             onChange?(subscription)
         case "/push/disable":
             reset()
             onChange?(nil)
+        case "/push/limit":
+            guard var target = subscription else { return Response(409) }
+            guard let mode = request.headers["x-push-limit"], ["on", "off"].contains(mode) else { return Response(400) }
+            target.limitDogAlerts = mode == "on"
+            subscription = target
+            onChange?(target)
         case "/push/mute":
             guard var target = subscription else { return Response(409) }
             let deadline: Date?
@@ -226,8 +234,9 @@ struct PushSubscription: Codable, Equatable, Sendable {
             recent.removeAll()
             sessionID = session
         }
-        recent = recent.filter { $0.value.duration(to: now) < .seconds(60) }
-        guard recent[category] == nil else { return false }
+        recent = recent.filter { $0.value.duration(to: now) < .seconds(300) }
+        if subscription?.limitDogAlerts == true && !recent.isEmpty { return false }
+        if let last = recent[category], last.duration(to: now) < .seconds(60) { return false }
         recent[category] = now
         return true
     }

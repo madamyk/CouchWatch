@@ -607,7 +607,7 @@ extension Monitor: RemoteWatch {}
         if path.hasPrefix("/standby/") { return DashboardReply(actions.standby(request)) }
         if request.method == "POST" {
             switch path {
-            case "/push/enable", "/push/check", "/push/disable", "/push/test", "/push/mute":
+            case "/push/enable", "/push/check", "/push/disable", "/push/test", "/push/mute", "/push/limit":
                 return DashboardReply(push.configure(request, session: startController?.currentSessionID))
             case "/talk", "/talk-volume":
                 guard monitor.phase == .armed, monitor.fresh,

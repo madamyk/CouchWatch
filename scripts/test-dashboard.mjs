@@ -79,6 +79,8 @@ async function fetch(path, options) {
       assert.equal(options.headers['X-Push-Receiver'],'receiver');
       assert.equal(options.headers['X-Push-Auth'],'auth');
       state.pushEnabled = true;
+    } else if (path === '/push/limit') {
+      state.limitDogAlerts = options.headers['X-Push-Limit'] === 'on';
     } else if (path === '/push/mute') {
       const mode = options.headers['X-Push-Mute'];
       assert.ok(['15','60','session','off'].includes(mode));
@@ -1033,6 +1035,8 @@ state.entryAlerts = [
 await pollAndRender();
 assert.equal($('entryAlerts').hidden, false);
 const [dot, areaName, sofaAlert] = $('entryRows').children[0].children;
+assert.equal(sofaAlert.getAttribute('switch'), '');
+assert.equal(asset('index.html').match(/type="checkbox" switch/g).length, 4);
 assert.equal(dot.style.backgroundColor, '#82EBC4');
 assert.equal(areaName.textContent, 'Sofa');
 assert.equal(sofaAlert.checked, false);
@@ -1355,13 +1359,41 @@ await $('sendPushTest').onclick();
 assert.equal(calls.at(-2),'/push/test');
 assert.match($('alertResult').textContent,/Lock your iPhone/);
 const worker = {}, alerts = [];
-runInNewContext(asset('push.js'), {self:{
-  addEventListener(name,fn) { worker[name]=fn; },
-  registration:{showNotification:async (...args) => alerts.push(args)}
+const registration = {
+  async showNotification(title, options) {
+    alerts.push({title, ...options, close() { this.closed = true; }});
+  },
+  async getNotifications() { return alerts.filter(item => !item.closed); }
+};
+runInNewContext(asset('push.js'), {crypto, self:{
+  addEventListener(name,fn) { worker[name]=fn; }, registration
 }});
-worker.push({data:{text: () => 'Barking detected'}, waitUntil(promise) { assert.ok(promise); }});
-assert.equal(alerts[0][0],'CouchWatch');
-assert.equal(alerts[0][1].body,'Barking detected');
+function deliver(body) {
+  let task;
+  worker.push({data:{text: () => body}, waitUntil(promise) { task = promise; }});
+  assert.ok(task);
+  return task;
+}
+await deliver('Barking detected');
+assert.equal(alerts[0].title,'CouchWatch');
+assert.equal(alerts[0].body,'Barking detected');
+await deliver('Mac battery low (7%).');
+await deliver('Test notification received.');
+await Promise.all([deliver('Your dog entered Couch.'), deliver('Howling detected')]);
+assert.equal(alerts[0].tag, 'couchwatch-dog');
+assert.equal(alerts.at(-1).tag, alerts[0].tag);
+assert.equal(alerts.at(-1).renotify, false);
+assert.deepEqual(alerts.map(item => !!item.closed), [true,false,false,true,false]);
+registration.getNotifications = async () => { throw Error('Unsupported'); };
+await deliver('Barking detected');
+assert.equal(alerts.at(-1).body,'Barking detected');
+assert.equal($('limitRow').hidden,false);
+for (const enabled of [true,false]) {
+  $('limitDogAlerts').checked = enabled;
+  await $('limitDogAlerts').onchange();
+  assert.equal(state.limitDogAlerts, enabled);
+  assert.equal($('limitDogAlerts').checked, enabled);
+}
 assert.equal($('muteSession').hidden,true);
 await $('muteShort').onclick();
 assert.equal(state.pushMutedUntil,state.now + 900);

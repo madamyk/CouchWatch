@@ -2,6 +2,7 @@
 
 function createAlerts({$, request, refresh, getStatus}) {
   const bell = $('bell'), enableAlerts = $('enableAlerts'), disableAlerts = $('disableAlerts'), sendTest = $('sendPushTest');
+  const limit = $('limitDogAlerts');
   const muteShort = $('muteShort'), muteHour = $('muteHour'), muteSession = $('muteSession'), unmute = $('unmute');
   let pushKey, registration, subscription, pushBusy = false, pushState, pushResult;
   let pushCheck = 0, pushHealth, repairShown = false;
@@ -58,6 +59,9 @@ function createAlerts({$, request, refresh, getStatus}) {
       'Get alerts for barking, whimpering and howling when detection is on. Choose areas on your Mac.';
     enableAlerts.textContent = failed ? 'Check again' : repair ? 'Reconnect notifications' : 'Enable notifications';
     enableAlerts.hidden = !supported || blocked || (saved && !repair && !failed);
+    $('limitRow').hidden = !enabled;
+    limit.disabled = pushBusy;
+    if (!pushBusy) limit.checked = !!getStatus()?.limitDogAlerts;
     $('muteChoices').hidden = !enabled || muted;
     muteSession.hidden = !getStatus()?.pushSession;
     unmute.hidden = !muted;
@@ -140,6 +144,7 @@ function createAlerts({$, request, refresh, getStatus}) {
   async function changeAlerts(action, duration) {
     if (pushBusy || !getStatus()?.pushKey || pushKey !== getStatus().pushKey) return;
     const key = pushKey, headers = {'X-Push-Key': key};
+    if (action === 'limit') headers['X-Push-Limit'] = limit.checked ? 'on' : 'off';
     if (action === 'mute') {
       headers['X-Push-Mute'] = duration;
       if (duration === 'session') headers['X-Push-Session'] = getStatus().pushSession;
@@ -176,6 +181,7 @@ function createAlerts({$, request, refresh, getStatus}) {
   enableAlerts.onclick = () => changeAlerts('enable');
   disableAlerts.onclick = () => changeAlerts('disable');
   sendTest.onclick = () => changeAlerts('test');
+  limit.onchange = () => changeAlerts('limit');
   muteShort.onclick = () => changeAlerts('mute', '15');
   muteHour.onclick = () => changeAlerts('mute', '60');
   muteSession.onclick = () => changeAlerts('mute', 'session');

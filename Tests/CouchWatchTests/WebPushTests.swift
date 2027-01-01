@@ -71,6 +71,23 @@ import CouchWatch
         XCTAssertTrue(push.allow("bark", session: UUID(), now: now + .seconds(61)))
     }
 
+    func testOptionalLimitAcrossDogAlerts() throws {
+        let push = WebPush(), now = ContinuousClock.now, id = UUID()
+        push.reset(restoring: PushSubscription(id: UUID(), endpoint: "https://web.push.apple.com/sample",
+            receiver: Data(), auth: Data(), signingKey: P256.Signing.PrivateKey().rawRepresentation))
+        func limit(_ mode: String) throws -> Int {
+            let text = "POST /push/limit HTTP/1.1\r\nX-Push-Key: \(push.publicKey)\r\nX-Push-Limit: \(mode)\r\n\r\n"
+            return push.configure(try XCTUnwrap(Request(Data(text.utf8)))).status
+        }
+        XCTAssertEqual(try limit("invalid"), 400)
+        XCTAssertEqual(try limit("on"), 204)
+        XCTAssertTrue(push.allow("couch", session: id, now: now))
+        XCTAssertFalse(push.allow("bark", session: id, now: now + .seconds(299)))
+        XCTAssertTrue(push.allow("howl", session: id, now: now + .seconds(300)))
+        XCTAssertEqual(try limit("off"), 204)
+        XCTAssertTrue(push.allow("bark", session: id, now: now + .seconds(301)))
+    }
+
     func testMonitoringSendsForEpisodesAndConfirmedEntryOnly() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
