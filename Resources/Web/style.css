@@ -373,3 +373,9 @@ footer {color:var(--muted);font-size:12px;text-align:center;margin:24px 0 0}
   .setup #trackingRow {margin-top:12px;padding-block:10px}
   .setup #trackingRow h3 {margin-top:8px;padding-top:8px}
 }
+
+/* Hide the page indicator on touch screens without changing native scrolling. */
+@media (hover: none) and (pointer: coarse) {
+  html {scrollbar-width:none}
+  html::-webkit-scrollbar:vertical {display:none;width:0}
+}
