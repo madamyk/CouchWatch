@@ -2,20 +2,17 @@
 
 function createAlerts({$, request, refresh, getStatus}) {
   const bell = $('bell'), enableAlerts = $('enableAlerts'), disableAlerts = $('disableAlerts'), sendTest = $('sendPushTest');
-  const limit = $('limitDogAlerts');
+  const dialog = $('alerts'), limit = $('limitDogAlerts');
   const muteShort = $('muteShort'), muteHour = $('muteHour'), muteSession = $('muteSession'), unmute = $('unmute');
   let pushKey, registration, subscription, pushBusy = false, pushState, pushResult;
   let pushCheck = 0, pushHealth, repairShown = false;
   let dismissed = false;
   try { dismissed = localStorage.getItem('couchwatch.alerts.dismissed') === '1'; } catch {}
 
-  function alertPanel(open) {
-    $('alerts').hidden = !open;
-    bell.setAttribute('aria-expanded', String(open));
-    if (!open) {
-      dismissed = true;
-      try { localStorage.setItem('couchwatch.alerts.dismissed', '1'); } catch {}
-    }
+  function dismissAlerts() {
+    dialog.close();
+    dismissed = true;
+    try { localStorage.setItem('couchwatch.alerts.dismissed', '1'); } catch {}
   }
   function alertFeedback(message) {
     $('alertResult').textContent = message || '';
@@ -107,7 +104,7 @@ function createAlerts({$, request, refresh, getStatus}) {
       pushHealth = verified ? 'verified' : 'missing';
       if (saved && !verified && !repairShown) {
         repairShown = true;
-        alertPanel(true);
+        dialog.showModal();
       }
       if (verified) repairShown = false;
     } catch {
@@ -118,14 +115,14 @@ function createAlerts({$, request, refresh, getStatus}) {
   }
   function updateAlerts(data) {
     bell.hidden = !data.pushKey;
-    if (!data.pushKey) { $('alerts').hidden = true; return; }
+    if (!data.pushKey) { dialog.close(); return; }
     const state = [data.pushKey, data.pushEnabled, data.pushID, window.Notification?.permission].join('/');
     if (state !== pushState) {
       pushState = state;
       const initial = !pushKey;
       pushKey = data.pushKey;
       subscription = null;
-      if (initial && !dismissed && !data.pushEnabled && window.Notification?.permission !== 'denied') alertPanel(true);
+      if (initial && !dismissed && !data.pushEnabled && window.Notification?.permission !== 'denied') dialog.showModal();
       prepareAlerts();
     } else {
       renderAlerts();
@@ -136,10 +133,11 @@ function createAlerts({$, request, refresh, getStatus}) {
     }
   }
   bell.onclick = () => {
-    alertPanel($('alerts').hidden);
-    if (!$('alerts').hidden && !pushBusy && pushHealth !== 'checking') prepareAlerts();
+    dialog.showModal();
+    if (!pushBusy && pushHealth !== 'checking') prepareAlerts();
   };
-  $('dismissAlerts').onclick = () => { alertPanel(false); bell.focus?.(); };
+  $('dismissAlerts').onclick = dismissAlerts;
+  dialog.oncancel = dismissAlerts;
 
   async function changeAlerts(action, duration) {
     if (pushBusy || !getStatus()?.pushKey || pushKey !== getStatus().pushKey) return;
@@ -166,7 +164,7 @@ function createAlerts({$, request, refresh, getStatus}) {
       const previous = subscription;
       await request('/push/' + action, headers);
       if (action === 'disable') {
-        alertPanel(false);
+        dismissAlerts();
         if (previous) await previous.unsubscribe().catch(() => {});
       }
       if (action === 'test') alertFeedback('Test scheduled. Lock your iPhone now.');
@@ -191,6 +189,7 @@ function createAlerts({$, request, refresh, getStatus}) {
     render: updateAlerts,
     foreground() { if (!pushBusy) pushState = undefined; },
     hide() {
+      dialog.close();
       bell.hidden = true;
       ++pushCheck;
       pushState = undefined;

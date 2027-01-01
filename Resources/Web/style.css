@@ -151,27 +151,26 @@ article button {margin:0;width:auto;font-size:14px;padding:0 14px;color:var(--ac
 dialog {width:min(95%,800px);padding:12px}
 #bell,#dismissAlerts {display:grid;place-items:center;position:relative;flex:none;width:44px;min-height:44px;
   padding:0;margin:-4px -9px -4px -4px;background:transparent;color:var(--muted)}
-#bell[aria-expanded=true],#bell.on {color:var(--accent)}
+#bell.on {color:var(--accent)}
 #bell:not(.muted) .muteSlash {display:none}
 #bell.muted .muteSlash {filter:drop-shadow(1.5px -1.5px var(--ink))}
 #bell.on::after {content:"";position:absolute;top:9px;right:9px;width:7px;height:7px;
   border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--ink)}
-#alerts {position:relative;margin:-6px 0 16px;padding:16px 18px;border-radius:18px;
-  background:color-mix(in srgb,var(--accent) 7%,var(--surface));border-color:color-mix(in srgb,var(--accent) 22%,transparent)}
-#alerts h3 {padding-right:30px;font-size:17px}
+#alerts h3 {padding-inline:24px;overflow-wrap:anywhere}
+#limitRow {margin-top:14px;text-align:left;font-size:15px}
 #alerts p {font-size:14px;margin-top:6px}
 #alerts .row button {flex:1;min-height:44px;margin-top:12px;font-size:15px}
-#alerts #dismissAlerts {position:absolute;top:2px;right:2px;margin:0}
+#alerts #dismissAlerts {position:absolute;top:10px;right:4px;margin:0}
 #alerts #alertResult {color:var(--text);margin-top:10px}
 #muteChoices {border-top:1px solid var(--line);margin-top:14px;padding-top:14px;font-size:14px}
 #muteChoices .row {gap:6px;flex-wrap:wrap}
 #muteChoices .row button {flex:1 0 auto;margin-top:8px;width:auto;font-size:14px;color:var(--accent);padding:0 10px}
 #alerts #unmute {min-height:44px;font-size:15px}
 #disableAlerts {color:var(--danger)}
-#durationPicker {width:min(92%,390px);padding:22px;color:var(--text);text-align:center}
-#durationPicker h3 {font-size:21px}
+#alerts,#durationPicker {width:min(92%,390px);padding:22px;color:var(--text);text-align:center}
+#alerts h3,#durationPicker h3 {font-size:21px}
 /* Opening the dialog focuses its heading. Keep focus rings on keyboard controls. */
-#durationTitle:focus {outline:none}
+#alertTitle:focus,#durationTitle:focus {outline:none}
 #durationMode {background:var(--ink);border-radius:14px;padding:4px;gap:4px;margin:18px 0}
 #durationPicker button {margin:0}
 #durationMode button {min-height:44px;background:transparent;border-radius:10px}

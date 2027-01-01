@@ -40,7 +40,7 @@
         <span id="batteryLevel"></span>
       </div>
     </div>
-    <button id="bell" hidden aria-label="Notifications" aria-controls="alerts" aria-expanded="false">
+    <button id="bell" hidden aria-label="Notifications" aria-controls="alerts" aria-haspopup="dialog">
       <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M5 10a7 7 0 0 1 14 0c0 3 1 5 2 7H3c1-2 2-4 2-7ZM10 20a2.5 2.5 0 0 0 4 0"/>
         <path class="muteSlash" d="M3 3l18 18"/>
@@ -71,32 +71,6 @@
     <button class="primary">Pair with Mac</button>
   </form>
   <div id="dashboard" hidden>
-    <section id="alerts" hidden aria-labelledby="alertTitle">
-      <h3 id="alertTitle">Get notified</h3>
-      <button id="dismissAlerts" aria-label="Dismiss notifications panel">
-        <svg viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13"/></svg>
-      </button>
-      <p id="alertHelp"></p>
-      <label id="limitRow" class="setting" hidden>
-        <span>Limit dog alerts to one every 5 minutes</span>
-        <input type="checkbox" switch role="switch" id="limitDogAlerts">
-      </label>
-      <div id="muteChoices" hidden role="group" aria-labelledby="muteLabel">
-        <strong id="muteLabel">Mute notifications</strong>
-        <div class="row">
-          <button id="muteShort">15 min</button>
-          <button id="muteHour">1 hour</button>
-          <button id="muteSession">This session</button>
-        </div>
-      </div>
-      <button id="unmute" class="primary" hidden>Unmute notifications</button>
-      <div class="row">
-        <button id="enableAlerts" class="primary" disabled>Enable notifications</button>
-        <button id="sendPushTest" hidden>Send test</button>
-        <button id="disableAlerts" hidden>Turn off</button>
-      </div>
-      <p id="alertResult" role="status" hidden></p>
-    </section>
     <section id="monitor">
       <img id="restingDog" src="/RestingDog.svg" alt="" hidden>
       <div class="eyebrow" id="until"></div>
@@ -229,6 +203,32 @@
     </div>
     <footer id="version"></footer>
   </div>
+  <dialog id="alerts" aria-labelledby="alertTitle">
+    <h3 id="alertTitle" tabindex="-1" autofocus>Get notified</h3>
+    <button id="dismissAlerts" aria-label="Close notification settings">
+      <svg viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13"/></svg>
+    </button>
+    <p id="alertHelp"></p>
+    <label id="limitRow" class="setting" hidden>
+      <span>Limit dog alerts to one every 5 minutes</span>
+      <input type="checkbox" switch role="switch" id="limitDogAlerts">
+    </label>
+    <div id="muteChoices" hidden role="group" aria-labelledby="muteLabel">
+      <strong id="muteLabel">Mute notifications</strong>
+      <div class="row">
+        <button id="muteShort">15 min</button>
+        <button id="muteHour">1 hour</button>
+        <button id="muteSession">This session</button>
+      </div>
+    </div>
+    <button id="unmute" class="primary" hidden>Unmute notifications</button>
+    <div class="row">
+      <button id="enableAlerts" class="primary" disabled>Enable notifications</button>
+      <button id="sendPushTest" hidden>Send test</button>
+      <button id="disableAlerts" hidden>Turn off</button>
+    </div>
+    <p id="alertResult" role="status" hidden></p>
+  </dialog>
   <dialog id="durationPicker" aria-labelledby="durationTitle">
     <h3 id="durationTitle" tabindex="-1" autofocus>Session duration</h3>
     <div class="row" id="durationMode">
