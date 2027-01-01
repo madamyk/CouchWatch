@@ -270,9 +270,7 @@ struct AreaOverlay: View {
         let match = monitor.areaMatch
         let tracking = monitor.latest.trackedBox != nil
         let tint: Color = tracking ? Color(red: 0.29, green: 0.85, blue: 1) : match.area == nil ? .yellow : .green
-        let outline = RoundedRectangle(cornerRadius: 6)
-        outline.stroke(.black.opacity(0.72), style: StrokeStyle(lineWidth: 4, dash: [8, 5]))
-            .overlay { outline.stroke(tint, style: StrokeStyle(lineWidth: 2, dash: [8, 5])) }
+        AnimalOutline(tint: tint)
             .frame(width: dog.width * size.width, height: dog.height * size.height)
             .position(x: dog.midX * size.width, y: dog.midY * size.height)
         let top = dog.minY * size.height
@@ -298,5 +296,49 @@ struct AreaOverlay: View {
         .background(.black.opacity(0.82), in: Capsule())
         .frame(maxWidth: width)
         .position(x: min(size.width - width / 2, max(width / 2, dog.midX * size.width)), y: y)
+    }
+}
+
+private struct AnimalOutline: View {
+    let tint: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            let path = Self.outline(in: proxy.size)
+            path.stroke(.black.opacity(0.52), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                .overlay {
+                    path.stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                }
+        }
+    }
+
+    private static func outline(in size: CGSize) -> Path {
+        let w = size.width, h = size.height
+        let arm = min(19, min(w, h) * 0.3)
+        let radius = arm * 0.6
+        var path = Path()
+        for x in [CGFloat.zero, w] {
+            for y in [CGFloat.zero, h] {
+                let end = CGPoint(x: x, y: y == 0 ? arm : h - arm)
+                path.move(to: CGPoint(x: x == 0 ? arm : w - arm, y: y))
+                path.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: end, radius: radius)
+                path.addLine(to: end)
+            }
+        }
+
+        // Fit whole dashes between the corners, leaving equal gaps at both ends.
+        func edge(length: CGFloat, point: (CGFloat) -> CGPoint) {
+            let span = length - 2 * arm
+            let count = max(0, Int((span - 7) / 13))
+            let gap = (span - CGFloat(count) * 6) / CGFloat(count + 1)
+            for i in 0..<count {
+                let start = arm + gap + CGFloat(i) * (6 + gap)
+                path.move(to: point(start))
+                path.addLine(to: point(start + 6))
+            }
+        }
+        for y in [CGFloat.zero, h] { edge(length: w) { CGPoint(x: $0, y: y) } }
+        for x in [CGFloat.zero, w] { edge(length: h) { CGPoint(x: x, y: $0) } }
+        return path
     }
 }
