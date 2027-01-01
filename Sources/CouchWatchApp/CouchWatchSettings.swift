@@ -337,19 +337,32 @@ private struct TalkVolumeSettings: View {
     }
 }
 
+struct EntryAlertToggle: View {
+    @Environment(\.dogPalette) private var palette
+    @ObservedObject var monitor: Monitor
+    let area: WatchArea
+
+    var body: some View {
+        Toggle(isOn: Binding(
+            get: { monitor.alerts.areaIDs.contains(area.id) },
+            set: { monitor.setEntryAlert(for: area.id, enabled: $0) }
+        )) {
+            HStack(spacing: 8) {
+                Circle().fill(Accent(area.color).color).frame(width: 11, height: 11)
+                    .frame(width: 20).accessibilityHidden(true)
+                Text(area.name).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch).controlSize(.small).tint(palette.accent)
+        .disabled(!monitor.trackingEnabled)
+        .accessibilityLabel("Notify on entry to " + area.name)
+        .help(monitor.trackingEnabled ? "Notify on entry to " + area.name : "Turn on Track visits to manage entry alerts.")
+    }
+}
+
 private struct NotificationSettings: View {
     @ObservedObject var monitor: Monitor
     @ObservedObject var push: WebPush
-
-    private func areaToggle(_ area: WatchArea) -> some View {
-        SettingsToggle(title: "Entered " + area.name, symbol: "rectangle.dashed", isOn: Binding(
-            get: { monitor.alerts.areaIDs.contains(area.id) },
-            set: { enabled in
-                if enabled { monitor.alerts.areaIDs.insert(area.id) }
-                else { monitor.alerts.areaIDs.remove(area.id) }
-            }
-        ))
-    }
 
     var body: some View {
         let areas = monitor.savedAreas
@@ -387,16 +400,21 @@ private struct NotificationSettings: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if !areas.isEmpty {
+                    Divider()
+                    Text("Notify on entry").font(.callout.weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ForEach(Array(stride(from: 0, to: areas.count, by: 2)), id: \.self) { index in
                     Divider()
                     if index + 1 < areas.count {
                         SettingsPair {
-                            areaToggle(areas[index])
+                            EntryAlertToggle(monitor: monitor, area: areas[index])
                         } right: {
-                            areaToggle(areas[index + 1])
+                            EntryAlertToggle(monitor: monitor, area: areas[index + 1])
                         }
                     } else {
-                        areaToggle(areas[index]).font(.callout)
+                        EntryAlertToggle(monitor: monitor, area: areas[index]).font(.callout)
                     }
                 }
             }

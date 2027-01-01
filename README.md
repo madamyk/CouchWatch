@@ -104,7 +104,9 @@ The Home Screen app checks its notification registration with the Mac when you r
 
 Tap the bell to mute all alerts for **15 min**, **1 hour** or **This session**. A crossed-out bell on the phone and in Mac settings shows the mute is active. Session mutes continue through pauses and end when the session finishes. Timed mutes survive app restarts and apply across sessions until the time shown on your phone. Tap **Unmute notifications** to resume early. Monitoring and Activity continue, and muted events never trigger catch-up notifications.
 
-Choose alerts in **Settings → Monitoring → iPhone notifications** on the Mac. Barking and whimpering/howling alerts are selected by default. You must also enable the corresponding sound detectors, which start off. Area alerts are opt-in for each named area in the current camera layout. After an upgrade, an alert shared by multiple default areas stays enabled only on the last configured layout. A confirmed entry, including a direct move into a selected area, can send an alert. Exits and unconfirmed sightings stay quiet. Each sound type and each area has its own one-minute cooldown during a session.
+On standby, use **Notify on entry** below sound detection on either device. Each switch matches a saved area by name and colour. Changes sync through the Mac and persist across sessions. Turning off **Track visits** disables these switches and preserves your choices. The bell controls notification delivery separately.
+
+You can also choose alerts in **Settings → Monitoring → iPhone notifications** on the Mac. Barking and whimpering/howling alerts are selected by default. You must also enable the corresponding sound detectors, which start off. Area alerts are opt-in for each named area in the current camera layout. After an upgrade, an alert shared by multiple default areas stays enabled only on the last configured layout. A confirmed entry, including a direct move into a selected area, can send an alert. Exits and unconfirmed sightings stay quiet. Each sound type and each area has its own one-minute cooldown during a session.
 
 Keep CouchWatch running and connected on the Mac. The dashboard can be closed. The Mac sends encrypted text through Apple’s Web Push service. Alerts can show your dog’s name or area name on the Lock Screen. Photos and audio stay out of notifications. The Mac saves the subscription and signing key with the pairing in Keychain. Turning off alerts, replacing the pairing or disabling access stops future alerts. Opening the dashboard from a notification still requires Tailscale and the paired browser.
 
@@ -112,7 +114,8 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 
 | Action | What happens |
 | --- | --- |
-| Start monitoring / Start camera | Choose a duration or end time, then tap **Start** to use the saved areas. |
+| Start monitoring | Set visit tracking and sound detection for this session, choose a duration or end time, then tap **Start**. The Mac keeps its saved defaults. |
+| Show activity | Review previous sessions on standby. Activity opens automatically during active and paused sessions. |
 | Watch live / Close live preview | Tap the × in the upper-right corner of the video to close it. Monitoring continues. |
 | Full screen | Turn the iPhone sideways or tap the lower-left corners icon. Turn upright or tap the icon again to return to the dashboard without ending the live check. |
 | Hold to talk | During a live check, record a voice message for your dog and release to play it on the Mac. |

@@ -927,9 +927,35 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(try status()["defaultMinutes"] as? Int, 15)
         XCTAssertNil(try status()["standbyUntil"])
         let token = try XCTUnwrap(status()["standby"] as? String)
+        let entries = try XCTUnwrap(status()["entryAlerts"] as? [[String:Any]])
+        XCTAssertEqual(entries.compactMap { $0["name"] as? String }, ["Sofa", "Bed"])
+        let area = try XCTUnwrap(monitor.savedAreas.first)
+        XCTAssertEqual(entries.first?["id"] as? String, area.id.uuidString)
+        XCTAssertEqual(entries.first?["color"] as? String, String(format: "#%06X", area.color))
+        XCTAssertEqual(entries.first?["enabled"] as? Bool, false)
         headers["X-Standby"] = "stale"
+        headers["X-Area"] = area.id.uuidString
+        headers["X-Enabled"] = "on"
+        XCTAssertEqual(post("entry-alert"), 409)
         XCTAssertEqual(post("start"), 409)
         headers["X-Standby"] = token
+        headers["X-Area"] = UUID().uuidString
+        XCTAssertEqual(post("entry-alert"), 409)
+        headers["X-Area"] = area.id.uuidString
+        headers["X-Enabled"] = "invalid"
+        XCTAssertEqual(post("entry-alert"), 400)
+        XCTAssertTrue(monitor.alerts.areaIDs.isEmpty)
+        headers["X-Enabled"] = "on"
+        XCTAssertEqual(post("entry-alert"), 204)
+        XCTAssertEqual(monitor.alerts.areaIDs, [area.id])
+        let restored = Monitor(defaults: defaults, history: try History(path: ":memory:"),
+                               camera: SimulatedCamera(), remote: Remote(defaults: defaults))
+        XCTAssertEqual(restored.alerts, monitor.alerts)
+        XCTAssertEqual(restored.savedAreas.first?.id, area.id)
+        monitor.setEntryAlert(for: area.id, enabled: false)
+        XCTAssertEqual((try status()["entryAlerts"] as? [[String:Any]])?.first?["enabled"] as? Bool, false)
+        headers["X-Area"] = nil
+        headers["X-Enabled"] = nil
         XCTAssertEqual(preview().status, 404)
         XCTAssertEqual(post("prepare"), 404)
         XCTAssertEqual(remote.respond(request("POST", "/standby/start", ["Cookie":cookie, "X-Standby":token])).status, 401)
@@ -1027,11 +1053,20 @@ final class AccessTests: XCTestCase {
         XCTAssertNotNil(monitor.standby)
         headers["X-Standby"] = try XCTUnwrap(status()["standby"] as? String)
         headers["X-Minutes"] = "15"
+        headers["X-Tracking"] = "off"
+        headers["X-Barks"] = "invalid"
+        XCTAssertEqual(post("start"), 400)
+        XCTAssertTrue(monitor.trackingEnabled)
+        headers["X-Barks"] = "off"
         XCTAssertEqual(post("start"), 204)
+        XCTAssertFalse(monitor.trackingEnabled)
+        headers["X-Tracking"] = nil
+        headers["X-Barks"] = nil
         for _ in 0..<100 where camera.receive == nil { try await Task.sleep(for: .milliseconds(5)) }
         let wrongSize = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
         await camera.send(wrongSize, detection: camera.id)
+        XCTAssertTrue(monitor.trackingEnabled)
         XCTAssertNil(monitor.standby)
         XCTAssertNil(camera.receive)
         XCTAssertEqual(monitor.sessions.count, 1)

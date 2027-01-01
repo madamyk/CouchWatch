@@ -112,6 +112,8 @@ function indicatorIcon(state) {
   return svg;
 }
 let startingWatch = false;
+const setupToken = data => data?.standby && !data.paused && !data.watch ? data.standby : null;
+let choices = {};
 function standbyPanel(data) {
   const button = $('arm');
   button.hidden = !data.standby;
@@ -128,17 +130,11 @@ function standbyPanel(data) {
   const pending = startingWatch || data.startingWatch;
   $('until').textContent = data.paused
     ? 'Session ends at ' + minutesOnly(data.standbyUntil) + ' · Warsaw'
-    : pending ? 'Standby' : 'Ready to start';
-  $('observation').textContent = pending ? 'Starting camera…' : data.paused ? 'Paused' : 'On standby';
-  const features = [];
-  if (data.tracking) features.push('Visit tracking');
-  if (data.barks) features.push('Barking');
-  if (data.whimpers) features.push('Whimpering & howling');
-  if (data.soundEnabled && !data.barks && !data.whimpers) features.push('Sound detection');
-  $('last').textContent = data.paused ? 'Camera and microphone off' :
-    features.length ? features.join(' · ') : 'Camera only';
+    : '';
+  $('observation').textContent = pending ? 'Starting camera…' : data.paused ? 'Paused' : 'Standby';
+  $('last').textContent = pending ? '' : 'Camera and microphone off';
   button.disabled = !!pending;
-  button.textContent = pending ? 'Starting…' : data.paused ? 'Resume monitoring' : features.length ? 'Start monitoring' : 'Start camera';
+  button.textContent = pending ? 'Starting…' : data.paused ? 'Resume monitoring' : 'Start monitoring';
 }
 const picker = $('durationPicker');
 const presetMinutes = [1, 15, 30, 60, 120, 180, 240, 300, 360];
@@ -204,6 +200,9 @@ $('confirmStart').onclick = () => {
   const end = selectedEnd();
   if (end == null) return renderDuration();
   const headers = draft.until ? {'X-Until':String(end)} : {'X-Minutes':String(draft.minutes)};
+  for (const [key, enabled] of Object.entries(choices)) {
+    headers['X-' + key[0].toUpperCase() + key.slice(1)] = enabled ? 'on' : 'off';
+  }
   closeDuration();
   return startWatch(headers);
 };
@@ -212,6 +211,7 @@ async function startWatch(headers) {
   startingWatch = true;
   generation++;
   standbyPanel(status);
+  renderSettings(status);
   try {
     await request('/standby/start', {'X-Standby':status.standby, ...headers});
     notice();
@@ -280,11 +280,34 @@ const player = createPlayer({
   isCurrent: token => token === generation
 });
 
+function showActivity(visible) {
+  $('activityPanel').hidden = !visible;
+  $('toggleActivity').setAttribute('aria-expanded', String(visible));
+  $('toggleActivity').textContent = visible ? 'Hide activity' : 'Show activity';
+  if (!visible) activity.hide();
+}
+$('toggleActivity').onclick = () => {
+  if (!setupToken(status)) return;
+  showActivity($('activityPanel').hidden);
+  if (!$('activityPanel').hidden) return activity.render(status);
+};
+
 function show(data) {
+  const setup = !!setupToken(data);
+  if (!status || setupToken(status) !== setupToken(data)) {
+    choices = {};
+    showActivity(!setup);
+    $('sessions').value = '';
+    $('trackingRow').open = setup;
+  }
+  $('toggleActivity').hidden = !setup;
+  $('restingDog').hidden = !setup;
+  $('until').hidden = setup;
+  $('monitor').className = setup ? 'setup' : '';
   if (status?.savePending && !data.savePending) notice();
   if (status?.watch !== data.watch) {
     hideHint();
-    $('trackingRow').open = false;
+    $('trackingRow').open = setup;
   }
   if (data.icon && data.icon !== status?.icon) {
     for (const id of ['touchIcon', 'tabIcon']) {
@@ -341,7 +364,7 @@ function show(data) {
   standbyPanel(data);
   player.render(data);
   $('title').textContent = data.title;
-  activity.render(data);
+  if (!$('activityPanel').hidden) activity.render(data);
 }
 async function refresh() {
   if (polling || pairing || player.starting || startingWatch || document.hidden) return;
@@ -450,19 +473,93 @@ $('disarm').onclick = () => {
 };
 $('barkIcon').append(indicatorIcon('bark'));
 $('whimperIcon').append(indicatorIcon('whimper'));
+// Keep the switches in place across status polls so keyboard focus survives.
+let entryLayout;
+const entryInputs = new Map();
+async function saveEntryAlert(id, input) {
+  const token = setupToken(status);
+  if (!token || input.disabled) return;
+  const enabled = input.checked;
+  input.disabled = true;
+  input.setAttribute('aria-busy', 'true');
+  try {
+    await request('/standby/entry-alert', {
+      'X-Standby':token, 'X-Area':id, 'X-Enabled':enabled ? 'on' : 'off'
+    });
+    if (setupToken(status) !== token) return;
+    const area = status.entryAlerts.find(item => item.id === id);
+    if (area) area.enabled = enabled;
+    notice();
+  } catch {
+    if (setupToken(status) === token) notice('Couldn’t save the entry alert. Try again.');
+  } finally {
+    input.removeAttribute('aria-busy');
+    if (setupToken(status) === token) {
+      renderSettings(status);
+      await refresh();
+    }
+  }
+}
+
+function renderEntryAlerts(data, busy) {
+  const areas = setupToken(data) ? data.entryAlerts || [] : [];
+  $('entryAlerts').hidden = !areas.length;
+  const layout = JSON.stringify([setupToken(data), areas.map(a => [a.id, a.name, a.color])]);
+  if (entryLayout !== layout) {
+    entryLayout = layout;
+    entryInputs.clear();
+    $('entryRows').replaceChildren();
+    for (const area of areas) {
+      const row = document.createElement('label');
+      row.className = 'setting';
+      const dot = document.createElement('span');
+      dot.style.backgroundColor = area.color;
+      const name = document.createElement('span');
+      name.textContent = area.name;
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('role', 'switch');
+      input.onchange = () => saveEntryAlert(area.id, input);
+      entryInputs.set(area.id, input);
+      row.append(dot, name, input);
+      $('entryRows').append(row);
+    }
+  }
+  for (const area of areas) {
+    const input = entryInputs.get(area.id);
+    if (input.getAttribute('aria-busy') === 'true') continue;
+    input.checked = area.enabled;
+    input.disabled = busy || data.tracking === false;
+  }
+  const hint = data.tracking === false ? 'Turn on Track visits to use entry alerts.' :
+    data.pushMuted ? 'Notifications are muted.' :
+    data.pushEnabled === false ? 'Use the bell to enable notifications on this iPhone.' : '';
+  $('entryHint').hidden = !hint;
+  $('entryHint').textContent = hint;
+}
+
 function renderSettings(data) {
-  $('trackingRow').hidden = !data.watch || !data.canTrack;
+  const setup = !!setupToken(data);
+  const busy = updatingSettings || (setup && (startingWatch || !!data.startingWatch));
+  if (setup) data = {...data, ...choices};
+  renderEntryAlerts(data, busy);
+  $('trackingRow').hidden = (!setup && !data.watch) || !data.canTrack;
   if ($('trackingRow').hidden) return;
-  $('tracking').disabled = updatingSettings;
+  $('tracking').disabled = busy;
   if (!updatingSettings) $('tracking').checked = data.tracking !== false;
   $('trackingNote').hidden = data.tracking === false;
   $('permissionHint').hidden = !!data.microphoneAuthorized;
   for (const key of ['barks','whimpers']) {
     if (!updatingSettings) $(key).checked = !!data[key];
-    $(key).disabled = updatingSettings || !data.canChangeSound || (!data.microphoneAuthorized && !data[key]);
+    $(key).disabled = busy || (!setup && !data.canChangeSound) || (!data.microphoneAuthorized && !data[key]);
   }
 }
-async function updateSetting(path, headers) {
+async function updateSetting(key, path, headers) {
+  if (setupToken(status)) {
+    choices[key] = $(key).checked;
+    renderSettings(status);
+    return;
+  }
   if (updatingSettings || !status?.watch || !status.canTrack) return;
   updatingSettings = true;
   renderSettings(status);
@@ -478,9 +575,9 @@ async function updateSetting(path, headers) {
     if (status) renderSettings(status);
   }
 }
-$('tracking').onchange = () => updateSetting('/tracking', {'X-Tracking':$('tracking').checked ? 'on' : 'off'});
+$('tracking').onchange = () => updateSetting('tracking', '/tracking', {'X-Tracking':$('tracking').checked ? 'on' : 'off'});
 for (const key of ['barks','whimpers']) {
-  $(key).onchange = () => updateSetting('/sound-detection', {'X-Detector':key, 'X-Enabled':$(key).checked ? 'on' : 'off'});
+  $(key).onchange = () => updateSetting(key, '/sound-detection', {'X-Detector':key, 'X-Enabled':$(key).checked ? 'on' : 'off'});
 }
 function hide() {
   closeDuration();

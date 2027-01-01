@@ -93,7 +93,8 @@
       </div>
       <p id="alertResult" role="status" hidden></p>
     </section>
-    <section>
+    <section id="monitor">
+      <img id="restingDog" src="/RestingDog.svg" alt="" hidden>
       <div class="eyebrow" id="until"></div>
       <div class="observation">
         <h2 id="observation"></h2>
@@ -179,8 +180,15 @@
           <label class="setting"><span id="whimperIcon"></span>Whimpering &amp; howling<input type="checkbox" role="switch" id="whimpers"></label>
         </div>
         <p class="hint" id="permissionHint" hidden>Allow microphone access in CouchWatch on your Mac to enable sound detection.</p>
+        <div id="entryAlerts" role="group" aria-labelledby="entryTitle" hidden>
+          <h3 id="entryTitle">Notify on entry</h3>
+          <div class="detectors" id="entryRows"></div>
+          <p class="hint" id="entryHint" hidden></p>
+        </div>
       </details>
     </section>
+    <button id="toggleActivity" hidden aria-controls="activityPanel" aria-expanded="false">Show activity</button>
+    <div id="activityPanel">
     <div class="title"><h3>Activity</h3><select id="sessions" aria-label="Session"></select></div>
     <section id="timeline" hidden>
       <p class="hint" id="sessionTime"></p>
@@ -204,6 +212,7 @@
       </details>
     </section>
     <div id="visits"></div>
+    </div>
     <footer id="version"></footer>
   </div>
   <dialog id="durationPicker" aria-labelledby="durationTitle">

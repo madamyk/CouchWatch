@@ -176,6 +176,11 @@ struct DashboardReply {
                 status["standbyUntil"] = now.timeIntervalSince1970 + Double(timer.remaining())
             } else {
                 status["defaultMinutes"] = controller.minutes
+                status["entryAlerts"] = grant.areas.map { area -> [String:Any] in
+                    ["id": area.id.uuidString, "name": area.name,
+                     "color": String(format: "#%06X", area.color),
+                     "enabled": controller.alerts.areaIDs.contains(area.id)]
+                }
             }
             status["startingWatch"] = controller.startingApprovedWatch
         }

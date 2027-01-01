@@ -328,3 +328,26 @@ footer {color:var(--muted);font-size:12px;text-align:center;margin:24px 0 0}
   #totals>div {padding:10px 8px}
   #soundTimes button {padding-inline:8px}
 }
+
+#monitor.setup {display:flex;flex-direction:column;background:none;border:0;padding:0}
+#restingDog {height:clamp(90px,19svh,200px);max-width:100%;object-fit:contain;margin:0 auto 12px}
+.setup .observation,.setup .monitorMeta {justify-content:center;text-align:center}
+.setup #last {font-size:15px}
+.setup #trackingRow {margin:20px 0 0;padding:14px 16px 16px;border:1px solid var(--subtle);border-radius:20px;background:var(--surface)}
+.setup #trackingRow summary {display:none}
+.setup #trackingRow h3 {border-top:1px solid var(--line);padding-top:14px;margin-top:12px}
+.setup #arm {order:1;min-height:52px;font-size:17px}
+.setup #arm:not(:disabled)::before {content:"";display:inline-block;margin-right:9px;border:7px solid transparent;border-left:11px solid;border-right:0;vertical-align:-1px}
+#toggleActivity {color:var(--accent);background:none;margin-top:8px;font-size:15px}
+#toggleActivity::after {content:"";display:inline-block;width:7px;height:7px;margin:0 0 3px 10px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+#toggleActivity[aria-expanded=true]::after {transform:rotate(225deg);vertical-align:-3px}
+
+#entryRows .setting span:first-child {flex:none;width:11px;height:11px;border-radius:50%;margin:0 3px}
+#entryRows .setting span:nth-child(2) {overflow-wrap:anywhere}
+#entryRows .setting:has(input:disabled) {color:var(--muted);cursor:default}
+.setup:has(#entryAlerts:not([hidden])) #restingDog {height:clamp(72px,14svh,150px)}
+@media (max-height:740px) {
+  .setup:has(#entryAlerts:not([hidden])) #restingDog {display:none}
+  .setup #trackingRow {margin-top:12px;padding-block:10px}
+  .setup #trackingRow h3 {margin-top:8px;padding-top:8px}
+}

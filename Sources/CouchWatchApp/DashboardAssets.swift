@@ -25,6 +25,10 @@ import Foundation
             files[path] = Response(200, bytes, type.hasPrefix("text/") ? type + "; charset=utf-8" : type)
         }
 
+        let artwork = try Data(contentsOf: resources.appendingPathComponent("RestingDog.svg"))
+        revision.update(data: artwork)
+        files["/RestingDog.svg"] = Response(200, artwork, "image/svg+xml")
+
         // Version the complete dashboard together without changing the paired bookmark.
         version = revision.finalize().prefix(12).map { String(format: "%02x", $0) }.joined()
         if var page = files["/"] {

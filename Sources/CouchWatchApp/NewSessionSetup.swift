@@ -9,11 +9,22 @@ struct NewSessionSetup: View {
     var body: some View {
         VStack(spacing: 20) {
             if monitor.canTrack {
-                HStack(spacing: 22) {
-                    HomeVisitTracking(monitor: monitor)
-                    Divider()
-                    VStack(spacing: 10) {
-                        SoundDetectionRows(monitor: monitor)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 22) {
+                        HomeVisitTracking(monitor: monitor)
+                        Divider()
+                        VStack(spacing: 10) {
+                            SoundDetectionRows(monitor: monitor)
+                        }
+                    }
+                    if monitor.hasSavedView {
+                        Divider()
+                        Text("Notify on entry").font(.headline)
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 44), GridItem(.flexible())], spacing: 10) {
+                            ForEach(monitor.savedAreas) { area in
+                                EntryAlertToggle(monitor: monitor, area: area)
+                            }
+                        }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)

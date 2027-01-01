@@ -39,6 +39,11 @@ import CouchWatch
         didSet { defaults.set(try? JSONEncoder().encode(alerts), forKey: "alertPreferences") }
     }
 
+    func setEntryAlert(for id: UUID, enabled: Bool) {
+        if enabled { alerts.areaIDs.insert(id) }
+        else { alerts.areaIDs.remove(id) }
+    }
+
     @Published var dogName: String {
         didSet { defaults.set(dogName, forKey: "dogName") }
     }
@@ -634,13 +639,19 @@ import CouchWatch
         standby?.pairing = nil
     }
 
-    func startFromPhone(_ length: SessionLength? = nil) -> Bool {
+    func startFromPhone(_ length: SessionLength? = nil, tracking: Bool? = nil,
+                        barks: Bool? = nil, whimpers: Bool? = nil) -> Bool {
         guard phase == .idle, canPrepare, let grant = standby, !grant.expired,
               let pairing = grant.pairing, pairing == remote.access?.pairing?.id, !remote.reconnecting else { return false }
         if paused {
-            guard length == nil, grant.limit != nil else { return false }
+            guard length == nil, grant.limit != nil, tracking == nil, barks == nil, whimpers == nil else { return false }
         } else {
-            guard let limit = length?.timer() else { return false }
+            guard let limit = length?.timer(),
+                  (barks != true && whimpers != true) || remote.microphoneAuthorized else { return false }
+            // Apply phone choices only after validating the grant and all options.
+            if let tracking { applyTracking(tracking) }
+            if let barks { applySoundDetection(.detectBarks, enabled: barks) }
+            if let whimpers { applySoundDetection(.detectWhimpersAndHowls, enabled: whimpers) }
             standby?.limit = limit
         }
         // The phase change rejects duplicate starts while the camera warms up.

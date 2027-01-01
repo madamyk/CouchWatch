@@ -10,13 +10,26 @@ import CouchWatch
     private var startController: Monitor? { monitor as? Monitor }
 
     func standby(_ request: Request) -> Response {
-        guard ["/standby/start", "/standby/end", "/standby/new"].contains(request.path) else { return Response(404) }
+        guard ["/standby/start", "/standby/end", "/standby/new", "/standby/entry-alert"].contains(request.path) else { return Response(404) }
         guard request.method == "POST", dashboardActive, let controller = startController,
               let grant = controller.standby, let pairing = grant.pairing, pairing == pairingID,
               request.headers["x-standby"] == grant.token,
               request.headers["x-outlines"] == nil else { return Response(409) }
+        if request.path == "/standby/entry-alert" {
+            guard controller.phase == .idle, !controller.paused,
+                  let id = request.headers["x-area"].flatMap(UUID.init(uuidString:)),
+                  grant.areas.contains(where: { $0.id == id }) else { return Response(409) }
+            guard let value = request.headers["x-enabled"], ["on", "off"].contains(value) else { return Response(400) }
+            controller.setEntryAlert(for: id, enabled: value == "on")
+            return Response(204)
+        }
         let minutes = request.headers["x-minutes"], until = request.headers["x-until"]
-        if controller.paused && (minutes != nil || until != nil) { return Response(409) }
+        let tracking = request.headers["x-tracking"]
+        let barks = request.headers["x-barks"]
+        let whimpers = request.headers["x-whimpers"]
+        let changes = [tracking, barks, whimpers].compactMap { $0 }
+        guard changes.allSatisfy({ $0 == "on" || $0 == "off" }) else { return Response(400) }
+        if controller.paused && (minutes != nil || until != nil || !changes.isEmpty) { return Response(409) }
         if request.path != "/standby/start" {
             guard controller.paused, controller.phase == .idle else { return Response(409) }
             if request.path == "/standby/new" {
@@ -26,7 +39,9 @@ import CouchWatch
         }
         if controller.paused { return Response(controller.startFromPhone() ? 204 : 409) }
         guard let choice = Monitor.SessionLength(minutes: minutes, until: until) else { return Response(409) }
-        return Response(controller.startFromPhone(choice) ? 204 : 409)
+        return Response(controller.startFromPhone(choice, tracking: tracking.map { $0 == "on" },
+                                                  barks: barks.map { $0 == "on" },
+                                                  whimpers: whimpers.map { $0 == "on" }) ? 204 : 409)
     }
 
     private func finishToStandby(_ controller: Monitor) -> Response {

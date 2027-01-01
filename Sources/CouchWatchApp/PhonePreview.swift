@@ -70,6 +70,7 @@ private struct PhoneWebView: NSViewRepresentable {
     private var live = false
     private var talkVolume = 60
     private var tracking = true
+    private var entryAlerts = ["Couch": false, "Bed": false]
     private var length = 7200
     private var stopped: TimeInterval?
     private var pausedAt: TimeInterval?
@@ -130,7 +131,13 @@ private struct PhoneWebView: NSViewRepresentable {
         data["saveSoundClips"] = true
         if waiting || pausedAt != nil {
             data["standby"] = "sample-standby"
-            if pausedAt == nil { data["defaultMinutes"] = 60 }
+            if pausedAt == nil {
+                data["defaultMinutes"] = 60
+                data["entryAlerts"] = areas.compactMap { area -> [String:Any]? in
+                    guard let name = area["name"] as? String else { return nil }
+                    return ["id": name, "name": name, "color": area["color"] ?? "", "enabled": entryAlerts[name] == true]
+                }
+            }
             else { data["standbyUntil"] = start + Double(length) }
         }
         return .json(data)
@@ -172,6 +179,10 @@ private struct PhoneWebView: NSViewRepresentable {
             pausedAt = nil
             startedFromPhone = false
             stopped = now
+        case "/standby/entry-alert":
+            guard waiting, let name = request.value(forHTTPHeaderField: "X-Area"), entryAlerts[name] != nil,
+                  let enabled = request.value(forHTTPHeaderField: "X-Enabled") else { return Response(409) }
+            entryAlerts[name] = enabled == "on"
         case "/standby/start":
             guard !running, waiting || pausedAt != nil else { return Response(409) }
             let minutes = request.value(forHTTPHeaderField: "X-Minutes")
@@ -182,6 +193,9 @@ private struct PhoneWebView: NSViewRepresentable {
                 self.pausedAt = nil
             } else {
                 guard let timer = Monitor.SessionLength(minutes: minutes, until: until)?.timer() else { return Response(409) }
+                if let value = request.value(forHTTPHeaderField: "X-Tracking") { tracking = value == "on" }
+                if let value = request.value(forHTTPHeaderField: "X-Barks") { barks = value == "on" }
+                if let value = request.value(forHTTPHeaderField: "X-Whimpers") { whimpers = value == "on" }
                 length = Int(Date().timeIntervalSince1970 - start) + timer.remaining()
                 startedFromPhone = true
             }
