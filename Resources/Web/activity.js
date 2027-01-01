@@ -3,12 +3,24 @@
 function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, getStatus, request}) {
   const reasons = {paused:'Paused', open:'In progress', exit:'Left area', interrupted:'Interrupted', stopped:'Watch ended', trackingOff:'Tracking turned off'};
   let picture, historyKey;
+  function expandPhoto(expanded) {
+    $('photo').className = expanded ? 'expanded' : '';
+    $('expandPhoto').setAttribute('aria-pressed', String(expanded));
+  }
+  $('expandPhoto').onclick = () => expandPhoto($('photo').className !== 'expanded');
   function closePhoto() {
+    expandPhoto(false);
+    $('entryNav').hidden = true;
     $('photo').close();
     $('evidence').removeAttribute('src');
     picture = null;
   }
   $('close').onclick = closePhoto;
+  $('photo').oncancel = event => {
+    event.preventDefault();
+    if ($('photo').className === 'expanded') expandPhoto(false);
+    else closePhoto();
+  };
   $('evidence').onerror = () => { closePhoto(); notice('This photo is no longer available.'); };
   const visitDate = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Warsaw', day:'numeric', month:'short'});
   const dated = (seconds, span) => visitDate.format(seconds * 1000) + ' · ' + rangeTime(seconds, span);
@@ -16,12 +28,35 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
   const entryTitle = v => v.entryTitle || 'Entered ' + v.area;
   const outcome = v => v.outcome || (v.reason === 'lost' ? v.area + ' · Last sighting' : reasons[v.reason]) || 'Visit ended';
   let reviewSession, reviewVisits = [], previewID, menuKey, selectedSound, scrubbing = false;
+  // Visits arrive newest first. Moving forward in time decreases the list index.
+  function updateEntryNav() {
+    const index = reviewVisits.findIndex(v => v.id === picture);
+    $('entryNav').hidden = index < 0 || reviewVisits.length < 2;
+    if (index < 0) return;
+    const v = reviewVisits[index];
+    $('caption').textContent = entryTitle(v) + ' · ' + time(v.start) + ' · ' + duration(v.duration);
+    $('entryPosition').textContent = (reviewVisits.length - index) + ' of ' + reviewVisits.length;
+    $('previousEntry').disabled = index === reviewVisits.length - 1;
+    $('nextEntry').disabled = index === 0;
+  }
   function openPhoto(v) {
     picture = v.id;
-    $('caption').textContent = entryTitle(v) + ' · ' + time(v.start) + ' · ' + duration(v.duration);
+    updateEntryNav();
+    $('evidence').alt = entryTitle(v);
     $('evidence').src = '/photo/' + v.id;
-    $('photo').showModal();
+    if (!$('photo').open) $('photo').showModal();
   }
+  function stepEntry(delta) {
+    const index = reviewVisits.findIndex(v => v.id === picture);
+    if (index >= 0 && reviewVisits[index + delta]) openPhoto(reviewVisits[index + delta]);
+  }
+  $('previousEntry').onclick = () => stepEntry(1);
+  $('nextEntry').onclick = () => stepEntry(-1);
+  $('photo').onkeydown = event => {
+    if ($('entryNav').hidden || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    stepEntry(event.key === 'ArrowLeft' ? 1 : -1);
+  };
   function hideSnapshot() {
     previewID = null;
     $('snapshot').hidden = true;
@@ -103,6 +138,8 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
         $('snapshot').hidden = false;
         $('snapshot').onclick = () => {
           picture = sound.photo;
+          $('entryNav').hidden = true;
+          $('evidence').alt = sound.label;
           $('caption').textContent = caption;
           $('evidence').src = path;
           $('photo').showModal();
@@ -391,6 +428,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     const switched = session?.id !== reviewSession?.id;
     reviewSession = session;
     reviewVisits = visits;
+    if (picture) updateEntryNav();
     const span = session ? activeSeconds(session, session.end) : 0;
     $('scrub').hidden = span === 0;
     slider.disabled = !span;
@@ -433,7 +471,14 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       if (!v.move && v.reason !== 'lost') description.append(result);
       row.append(description);
       const button = document.createElement('button');
-      button.textContent = 'Entry';
+      button.className = 'entryPreview';
+      const thumbnail = document.createElement('img');
+      thumbnail.alt = '';
+      thumbnail.loading = 'lazy';
+      thumbnail.decoding = 'async';
+      thumbnail.onerror = () => { button.textContent = 'Entry'; };
+      thumbnail.src = '/thumbnail/' + v.id;
+      button.append(thumbnail);
       button.setAttribute('aria-label', entryTitle(v) + ' photo');
       button.onclick = () => openPhoto(reviewVisits[index]);
       row.append(button);

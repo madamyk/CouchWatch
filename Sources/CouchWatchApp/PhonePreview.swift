@@ -206,7 +206,7 @@ private struct PhoneWebView: NSViewRepresentable {
         case "/live": live = true; return .json(["id":"sample"])
         case "/end": live = false
         case "/renew": break
-        case "/photo/0", "/photo/1", "/media/sample/still.jpg":
+        case "/thumbnail/0", "/thumbnail/1", "/photo/0", "/photo/1", "/media/sample/still.jpg":
             let bytes = try Data(contentsOf: resources.appendingPathComponent("RestingDog.svg"))
             var photo = Response(200, bytes, "image/svg+xml")
             photo.fields["X-Captured"] = String(Date().timeIntervalSince1970)

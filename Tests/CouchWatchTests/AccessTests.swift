@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Network
 import SQLite3
@@ -1224,7 +1225,20 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(visits.first?["move"] as? Bool, false)
         let entry = "/photo/" + watch.visits[0].id.uuidString
         XCTAssertEqual(get(entry).data, Data([1]))
+        let thumbnail = "/thumbnail/" + watch.visits[0].id.uuidString
+        XCTAssertEqual(remote.respond(request("GET", thumbnail)).status, 401)
+        XCTAssertEqual(get(thumbnail).status, 404) // Invalid image data.
+        let context = try XCTUnwrap(CGContext(data: nil, width: 640, height: 360, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        watch.samplePhoto = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [:]))
+        let preview = try XCTUnwrap(NSBitmapImageRep(data: get(thumbnail).data))
+        XCTAssertEqual(preview.pixelsWide, 168)
+        XCTAssertEqual(preview.pixelsHigh, 95, accuracy: 1)
+        XCTAssertEqual(get(entry).data, watch.samplePhoto)
+        watch.samplePhoto = nil
         watch.hiddenSession = watch.visits[0].session
+        XCTAssertEqual(get(thumbnail).status, 404)
         XCTAssertEqual(get(entry).status, 404)
         let hidden = try XCTUnwrap(JSONSerialization.jsonObject(with: get("/status").data) as? [String:Any])
         XCTAssertEqual((hidden["visits"] as? [Any])?.count, 0)
@@ -1313,7 +1327,8 @@ final class AccessTests: XCTestCase {
     let header = "CouchWatch"
     var dogName = "  Francis  "
     var hiddenSession: UUID?
-    func dashboardPhoto(_ id: UUID) -> Data? { visits.first { $0.id == id }?.photo }
+    var samplePhoto: Data?
+    func dashboardPhoto(_ id: UUID) -> Data? { samplePhoto ?? visits.first { $0.id == id }?.photo }
     var sessions: [WatchSession] {
         WatchSession.catalog([], visits: visits.filter { $0.visible(at: Date()) && $0.session != hiddenSession })
     }

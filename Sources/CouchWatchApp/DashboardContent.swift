@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import CouchWatch
 
 /// Only immutable snapshots leave the control actor. Storage work must
@@ -213,6 +214,17 @@ struct DashboardReply {
         status["onFill"] = tint.luminance > 0.179 ? "#101116" : "#ffffff"
     }
 
+    nonisolated private static func thumbnail(_ jpeg: Data) -> Data? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 168
+        ]
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
+    }
+
     func media(_ request: Request) -> DashboardReply {
         let path = request.path
         let db = startController?.history
@@ -232,13 +244,19 @@ struct DashboardReply {
                 return Response(200, jpeg, "image/jpeg")
             }
         }
-        if path.hasPrefix("/photo/") {
-            guard let id = UUID(uuidString: String(path.dropFirst("/photo/".count))),
+        let thumbnail = path.hasPrefix("/thumbnail/")
+        if thumbnail || path.hasPrefix("/photo/") {
+            let prefix = thumbnail ? "/thumbnail/" : "/photo/"
+            guard let id = UUID(uuidString: String(path.dropFirst(prefix.count))),
                   let visit = monitor.visits.first(where: { $0.id == id }), visit.visible(at: Date()),
                   monitor.sessions.contains(where: { $0.id == visit.session }) else { return DashboardReply(404) }
             let fallback = db == nil ? monitor.dashboardPhoto(id) : nil
             return DashboardReply(.storage) {
                 guard let jpeg = (try? db?.dashboardPhoto(id)) ?? fallback, !jpeg.isEmpty else { return Response(404) }
+                if thumbnail {
+                    guard let preview = Self.thumbnail(jpeg) else { return Response(404) }
+                    return Response(200, preview, "image/jpeg")
+                }
                 return Response(200, jpeg, "image/jpeg")
             }
         }
