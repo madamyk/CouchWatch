@@ -630,6 +630,10 @@ extension Monitor: RemoteWatch {}
             default:
                 return DashboardReply(actions.watch(request) {
                     if let replacing = request.headers["x-replace-view"], live?.lease.id != replacing { return Response(410) }
+                    // A viewer may have started since the returning phone last polled /status.
+                    if let previous = request.headers["x-resume-view"], let live, live.lease.id != previous {
+                        return Response(410)
+                    }
                     return startLive(on: monitor)
                 })
             }

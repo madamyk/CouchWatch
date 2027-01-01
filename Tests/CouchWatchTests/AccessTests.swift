@@ -1250,7 +1250,16 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(watch.phase, .armed)
         XCTAssertNil(remote.live)
         XCTAssertEqual(get("/media/" + lease.id + "/video/1.m4s").status, 410)
-        XCTAssertEqual(post("/live").status, 200)
+        headers["X-Resume-View"] = lease.id
+        XCTAssertEqual(post("/live").status, 200, "Resume after the old stream was released")
+        let current = try XCTUnwrap(remote.live?.lease)
+        XCTAssertEqual(post("/live").status, 410, "A late resume cannot take over another viewer")
+        XCTAssertTrue(remote.live?.lease === current)
+        XCTAssertTrue(current.valid())
+        headers["X-Resume-View"] = current.id
+        XCTAssertEqual(post("/live").status, 200, "Resume while the old stream is still closing")
+        XCTAssertFalse(current.valid())
+        headers["X-Resume-View"] = nil
         XCTAssertEqual(post("/end").status, 410)
         XCTAssertNotNil(remote.live)
         XCTAssertEqual(post("/disarm").status, 204)

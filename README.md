@@ -114,6 +114,7 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | --- | --- |
 | Start monitoring / Start camera | Choose a duration or end time, then tap **Start** to use the saved areas. |
 | Watch live / Close live preview | Tap the × in the upper-right corner of the video to close it. Monitoring continues. |
+| Full screen | Turn the iPhone sideways or tap the lower-left corners icon. Turn upright or tap the icon again to return to the dashboard without ending the live check. |
 | Hold to talk | During a live check, record a voice message for your dog and release to play it on the Mac. |
 | Pause | Closes the stream, camera and microphone while keeping the session open until its deadline. |
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
@@ -122,7 +123,11 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | Sound detection | Change barking and whimpering/howling independently. Enabling either requires existing Mac microphone permission. The phone cannot grant permission or prompt the Mac. |
 | +30 min | Extends a locally started watch within the six-hour limit. |
 
+Switching apps or locking the iPhone closes the live connection while monitoring continues on the Mac. Return to the same open dashboard to resume automatically, muted, if the same session is still running and no other viewer has taken over. If camera frames are temporarily stale when you return, CouchWatch waits up to ten seconds for fresh frames. Tap × before leaving to keep the preview closed. If iOS reloads the page, tap **Watch live** again.
+
 Closing Safari leaves a watch running. To stop the camera, use **Pause** or end the session. Every live preview starts muted. Tap the speaker in the lower-right corner of the video to hear the room or mute it again. The speaker appears when the stream includes audio. Muting affects only playback on the iPhone. Audio still travels with the live stream when enabled.
+
+CouchWatch asks iOS to keep the screen awake while a live check is open, including in the dashboard. Closing the preview or leaving the app releases the request. Power saving or browser settings may still allow the screen to lock. Full screen fills the available window, so Safari may still show its toolbar.
 
 On the Mac, **iPhone → Options → Sound for live checks** defaults to **With sound detection**, which shares the microphone while either dog sound detector is listening. Choose **Off** to keep detection local during live checks or **Every live check** to include audio even with detection off. CouchWatch preserves any previous explicit On or Off choice. Saving short sound clips is a separate setting.
 

@@ -356,9 +356,11 @@ async function refresh() {
     if ($('connection').textContent !== 'Connected') notice();
     if (updateDashboard(data.dashboardVersion)) return;
     show(data);
+    player.resume(data);
   } catch (e) {
     if (token !== generation) return;
     closeDuration();
+    if (received || e === 401 || e === 403) player.cancelResume();
     player.end();
     activity.hide();
     $('dashboard').hidden = true;
@@ -484,7 +486,7 @@ function hide() {
   closeDuration();
   connection('Connecting');
   if ($('pair').hidden) linkState('Connecting to your Mac…', 'Checking the camera status.');
-  player.end();
+  player.suspend();
   activity.hide();
   alerts.hide();
   $('dashboard').hidden = true;

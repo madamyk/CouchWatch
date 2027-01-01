@@ -488,7 +488,7 @@ struct Dashboard: View {
             } else {
                 RadialGradient(colors: palette.preview, center: UnitPoint(x: 0.5, y: 0.38), startRadius: 8, endRadius: 340)
                 VStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
+                    ProgressView().progressViewStyle(PawProgressStyle(size: 42))
                     Text(monitor.requestingSound ? "Waiting for microphone access" : "Waiting for camera").font(.headline)
                     if monitor.startingApprovedWatch {
                         Text("Starting your watch…").foregroundStyle(.secondary)

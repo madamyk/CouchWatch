@@ -48,7 +48,7 @@ struct NewSessionSetup: View {
                     }
                 }
             } else if monitor.loadingHistory {
-                ProgressView("Opening Activity…")
+                ProgressView("Opening Activity…").progressViewStyle(PawProgressStyle(size: 32))
             } else {
                 Label("CouchWatch needs access to Activity to save your session.", systemImage: "exclamationmark.triangle")
                 Button(action: monitor.retryHistory) {

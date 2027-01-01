@@ -3,6 +3,17 @@ import XCTest
 @testable import CouchWatchApp
 
 final class AppearanceTests: XCTestCase {
+    func testPawProgressTimingAndReducedMotion() {
+        for part in 0...4 {
+            let peak = 1.4 * 0.28 + Double(part) * 0.14
+            XCTAssertEqual(PawProgressStyle.opacity(part: part, time: nil), 1)
+            XCTAssertEqual(PawProgressStyle.opacity(part: part, time: peak), 1, accuracy: 0.001)
+            XCTAssertEqual(PawProgressStyle.opacity(part: part, time: peak + 1.4), 1, accuracy: 0.001)
+            XCTAssertEqual(PawProgressStyle.opacity(part: part, time: peak + 0.7),
+                           part == 4 ? 0.75 : 0.35, accuracy: 0.001)
+        }
+    }
+
     func testCustomAccentAndContrast() throws {
         for value in [0x000000, 0xFFFFFF, 0xFFEAC1, 0xA65936, 0x777777, 0x2F5180, Accent.original] {
             let accent = Accent(value)

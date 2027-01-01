@@ -2,8 +2,42 @@
 
 function createPlayer({$, time, request, refresh, getStatus, notice, invalidate, isCurrent}) {
   const video = $('video');
-  let view, starting = false;
+  let view, suspended, starting = false;
   const talk = createTalk({$, request, invalidate, getView:() => view, soundButton});
+
+  // Keep the inline player and its controls mounted through rotation.
+  const landscape = window.matchMedia('(orientation: landscape) and (pointer: coarse)');
+  const fullscreen = $('fullscreen');
+  let expanded = false;
+  function setFullscreen(enabled) {
+    // A modal makes the player inert. Never hide its close button on rotation.
+    if (enabled && ($('photo').open || $('durationPicker').open)) return;
+    expanded = enabled;
+    if (enabled) document.documentElement.setAttribute('data-fullscreen', '');
+    else document.documentElement.removeAttribute('data-fullscreen');
+    const label = enabled ? 'Exit full screen' : 'Enter full screen';
+    fullscreen.setAttribute('aria-label', label);
+    fullscreen.setAttribute('title', label);
+  }
+  fullscreen.onclick = () => setFullscreen(!expanded);
+  landscape.addEventListener('change', () => {
+    if (view || starting) setFullscreen(landscape.matches);
+  });
+  document.addEventListener('keydown', event => {
+    if (expanded && event.key === 'Escape') setFullscreen(false);
+  });
+
+  async function keepAwake(active) {
+    if (!navigator.wakeLock || document.hidden) return;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      // The user may have closed or replaced the preview while awaiting iOS.
+      if (view !== active || document.hidden) await lock.release();
+      else active.wakeLock = lock;
+    } catch {
+      // Power saving or browser policy can deny the request. Keep streaming.
+    }
+  }
 
   function playback() {
     const status = $('playback');
@@ -20,14 +54,16 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
   function release(id) {
     return request('/end', {'X-View':id}, true).catch(() => {});
   }
-  function end(send = true) {
+  function end(send = true, replacing = false) {
     const old = view;
     invalidate();
     starting = false;
     view = null;
+    if (!replacing) setFullscreen(false);
     talk.reset();
     $('talkPanel').hidden = true;
     if (old) {
+      old.wakeLock?.release().catch(() => {});
       clearInterval(old.heartbeat);
       if (send) release(old.id);
       video.pause();
@@ -40,6 +76,32 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     $('player').hidden = video.hidden = $('still').hidden = $('sound').hidden = true;
     $('watch').hidden = !getStatus()?.watch;
   }
+  // Both visibilitychange and pagehide can fire for the same interruption.
+  // Remember only the viewing intent. Release media, talk and the wake lock.
+  function suspend() {
+    if (view || starting) {
+      suspended = {watch:getStatus()?.watch, id:view?.id, expanded, landscape:landscape.matches};
+    }
+    end();
+  }
+
+  function resume(data) {
+    const previous = suspended;
+    if (!previous) return;
+    if (!previous.watch || previous.watch !== data.watch || (data.live && data.live !== previous.id)) {
+      suspended = null;
+      return;
+    }
+    // Give the camera up to ten seconds to recover after the first stale poll.
+    const now = Date.now();
+    if (!data.fresh) previous.deadline ??= now + 10000;
+    if (previous.deadline && now >= previous.deadline) {
+      suspended = null;
+      return;
+    }
+    if (data.fresh) start({resuming:previous});
+  }
+
   $('end').onclick = () => end();
   async function still(active) {
     if (active.loading) return;
@@ -61,20 +123,28 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     } finally { active.loading = false; }
   }
   $('watch').onclick = () => start();
-  async function start(replacing) {
+  async function start({replacing, resuming} = {}) {
     if (starting || view || document.hidden) return;
     notice();
     const token = invalidate();
     starting = true;
     $('watch').hidden = true;
     $('player').hidden = false;
+    suspended = null;
+    if (!replacing) {
+      setFullscreen(resuming?.landscape === landscape.matches ? resuming.expanded : landscape.matches);
+    }
     playback();
     try {
-      const {id} = await (await request('/live', replacing ? {'X-Replace-View':replacing} : {})).json();
+      const headers = {};
+      if (replacing) headers['X-Replace-View'] = replacing;
+      if (resuming) headers['X-Resume-View'] = resuming.id ?? 'none';
+      const {id} = await (await request('/live', headers)).json();
       if (!isCurrent(token) || document.hidden) { release(id); return; }
       const active = view = {id, base:'/media/' + id + '/', playing:false};
       talk.reset();
       $('talkPanel').hidden = false;
+      keepAwake(active);
       active.heartbeat = setInterval(async () => {
         if (active !== view || document.hidden) return;
         try { await request('/renew', {'X-View':id}); }
@@ -101,8 +171,8 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
   function updatePlayer(data) {
     const active = view;
     if (data.restartForAudio && !data.fallback) {
-      end(false);
-      start(active.id);
+      end(false, true);
+      start({replacing:active.id});
       return;
     }
     if (active.fallback && !data.fallback) active.loaded = false;
@@ -175,6 +245,9 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
 
   return {
     end,
+    suspend,
+    resume,
+    cancelResume() { suspended = null; },
     get active() { return !!view; },
     get starting() { return starting; },
     render(data) {

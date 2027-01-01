@@ -217,7 +217,7 @@ struct PhoneSetup: View {
 
     private func progress(_ text: String) -> some View {
         HStack(spacing: 12) {
-            ProgressView().controlSize(.small)
+            ProgressView().progressViewStyle(PawProgressStyle(size: 22))
             Text(text)
         }
     }

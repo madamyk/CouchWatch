@@ -91,6 +91,20 @@ article button {margin:0;width:auto;font-size:14px;padding:0 14px;color:var(--ac
 .screen>button:focus-visible {outline:2px solid white;outline-offset:-3px}
 #end {top:6px}
 #sound {bottom:6px}
+#fullscreen {bottom:6px;left:6px;right:auto}
+:root:not([data-fullscreen]) .shrink,[data-fullscreen] .expand {display:none}
+[data-fullscreen],[data-fullscreen] body {overflow:hidden;overscroll-behavior:none}
+[data-fullscreen] main {visibility:hidden}
+[data-fullscreen] .screen {
+  visibility:visible;position:fixed;inset:0;z-index:100;margin:0;border-radius:0;
+  aspect-ratio:auto;width:100%;height:100%;height:100dvh;background:black;
+  --top:calc(6px + env(safe-area-inset-top));--bottom:calc(6px + env(safe-area-inset-bottom));
+  --left:calc(6px + env(safe-area-inset-left));--right:calc(6px + env(safe-area-inset-right))
+}
+[data-fullscreen] #end {top:var(--top);right:var(--right)}
+[data-fullscreen] #playback {top:calc(var(--top) + 4px);left:calc(var(--left) + 4px)}
+[data-fullscreen] #fullscreen {bottom:var(--bottom);left:var(--left)}
+[data-fullscreen] #sound:not([data-action=play]) {bottom:var(--bottom);right:var(--right)}
 #sound svg {width:20px;height:20px}
 #sound:not([data-action=unmute]) .quiet,#sound:not([data-action=mute]) .waves,
 #sound:not([data-action=play]) .play,#sound[data-action=play] .speaker {display:none}
@@ -102,13 +116,22 @@ article button {margin:0;width:auto;font-size:14px;padding:0 14px;color:var(--ac
 #playback[data-state=live] {text-transform:uppercase;letter-spacing:.6px}
 #playback[data-state=live]::before {content:"";width:7px;height:7px;background:#67ef9e;border-radius:50%}
 #playback[data-state=busy] {width:1px;height:1px;min-height:0;overflow:hidden;clip-path:inset(50%);padding:0}
-#loading {inset:50% auto auto 50%;transform:translate(-50%,-50%);width:46px;height:46px;pointer-events:none}
-#loading::after {content:"";width:21px;height:21px;border-radius:50%;border:3px solid #ffffff50;
-  border-top-color:white;animation:buffering .8s linear infinite}
-@keyframes buffering {to {transform:rotate(360deg)}}
+#loading {inset:50% auto auto 50%;transform:translate(-50%,-50%);width:64px;height:64px;
+  pointer-events:none;background:#0c0f13d9;color:color-mix(in srgb,var(--accent) 65%,white);
+  box-shadow:inset 0 0 0 1px #ffffff20,0 3px 14px #0003}
+@media (prefers-reduced-motion:no-preference) {
+  #loading use {animation:pawPulse 1.4s ease-in-out infinite}
+  #loading use:nth-child(2) {animation-delay:.14s}
+  #loading use:nth-child(3) {animation-delay:.28s}
+  #loading use:nth-child(4) {animation-delay:.42s}
+  #loading use:last-child {animation-name:padPulse;animation-delay:.56s}
+}
+@keyframes pawPulse {0%,65%,100% {opacity:.35} 28% {opacity:1}}
+@keyframes padPulse {0%,65%,100% {opacity:.75} 28% {opacity:1}}
 @media (prefers-reduced-motion:reduce) {
-  #loading {border-radius:20px;width:auto;height:auto;padding:7px 12px;font-size:13px}
-  #loading::after {content:"Loading…";width:auto;height:auto;animation:none;border:none}
+  #loading {border-radius:24px;width:auto;height:auto;gap:7px;padding:9px 14px;font-size:13px}
+  #loading svg {width:24px;height:24px}
+  #loading::after {content:"Loading…";color:white}
 }
 #talk {display:flex;align-items:center;justify-content:center;gap:8px;min-height:54px;font-weight:700;
   touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
