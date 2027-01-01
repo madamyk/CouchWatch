@@ -46,7 +46,7 @@ Standby has no deadline. You can close Safari while you wait. On the Mac or iPho
 
 To stop waiting for the phone, choose **End standby** from the Mac paw menu. Use **Enable standby** to restore it or start a new session on the Mac.
 
-By default, CouchWatch lets macOS dim, lock and turn off the display while monitoring continues. **Keep display awake** in camera setup or **Settings → General → Mac preferences** prevents idle display sleep during sessions started on this Mac. Pausing or ending a session releases the display. Starting or resuming from the phone never requests a lit display.
+By default, CouchWatch lets macOS dim, lock and turn off the display while monitoring continues. **Keep display awake** in **Settings → General → Mac preferences** prevents idle display sleep during sessions started on this Mac. Pausing or ending a session releases the display. Starting or resuming from the phone never requests a lit display.
 
 During monitoring, the Mac camera sidebar and the iPhone dashboard show the current target check rate. Hover over the rate on the Mac or tap it on the phone for details. The energy label estimates the relative cost of pet recognition from its frequency. It excludes streaming, sound detection and other power use.
 
