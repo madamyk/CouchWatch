@@ -745,10 +745,29 @@ import CouchWatch
         return true
     }
 
+    private var editingFromStandby = false
+
     func prepare() {
         guard phase == .idle, !paused, canPrepare else { return }
+        editingFromStandby = standby != nil
         if standby != nil { stop() }
         beginPreparation()
+    }
+
+    var canSaveCameraView: Bool {
+        phase == .preparing && !startingApprovedWatch && ready && fresh && key != nil &&
+            !drawing && WatchArea.valid(areas) && (timer?.remaining() ?? 0) > 0
+    }
+
+    func saveCameraView() {
+        guard canSaveCameraView else { return }
+        trimAreaNames()
+        savePreparedAreas()
+        releaseCamera()
+        timer = nil
+        // Saving a layout alone must not grant remote access, including on relaunch.
+        if editingFromStandby { restoreStandby() }
+        else { defaults.set(true, forKey: "standbyDisabled") }
     }
 
     func cancelPreparation() {

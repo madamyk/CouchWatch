@@ -546,7 +546,7 @@ function renderEntryAlerts(data, busy) {
     input.checked = area.enabled;
     input.disabled = busy || data.tracking === false;
   }
-  const hint = data.tracking === false ? 'Turn on Track visits to use entry alerts.' :
+  const hint = data.tracking === false ? 'Turn on Track area visits to use entry alerts.' :
     data.pushMuted ? 'Notifications are muted.' :
     data.pushEnabled === false ? 'Use the bell to enable notifications on this iPhone.' : '';
   $('entryHint').hidden = !hint;

@@ -118,6 +118,38 @@ import CouchWatch
         XCTAssertNil(defaults.object(forKey: "pendingStopAt"))
     }
 
+    func testSaveCameraViewPreservesStandbyAndValidatesWithTrackingOff() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = SimulatedCamera()
+        let monitor = Monitor(defaults: defaults, history: try History(path: ":memory:"), camera: camera)
+        defer { monitor.stop() }
+        monitor.trackingEnabled = false
+        try await camera.preparePreview(monitor)
+        monitor.areas[0].name = " "
+        monitor.saveCameraView()
+        XCTAssertTrue(monitor.savedAreas.isEmpty)
+        monitor.areas[0].name = " Sofa "
+        monitor.drawing = true
+        XCTAssertFalse(monitor.canSaveCameraView)
+        monitor.drawing = false
+        monitor.saveCameraView()
+        XCTAssertEqual(monitor.savedAreas.first?.name, "Sofa")
+        XCTAssertEqual(monitor.phase, .idle)
+        XCTAssertNil(monitor.image)
+        monitor.restoreStandby()
+        XCTAssertNil(monitor.standby)
+        monitor.restoreStandby(requested: true)
+        XCTAssertNotNil(monitor.standby)
+        try await camera.preparePreview(monitor)
+        monitor.areas[0].name = "Bed"
+        monitor.saveCameraView()
+        XCTAssertEqual(monitor.standby?.areas.first?.name, "Bed")
+        XCTAssertEqual(monitor.phase, .idle)
+        XCTAssertTrue(monitor.sessions.isEmpty)
+    }
+
     func testSavedAreasExcludeCancelledSetupAndFollowEdits() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

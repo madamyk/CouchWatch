@@ -13,7 +13,7 @@ struct HomeVisitTracking: View {
             VisitTrackingSettings(monitor: monitor)
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }
-                .accessibilityAction(named: "Show visit tracking details") { presented = true }
+                .accessibilityAction(named: "Show area visit tracking details") { presented = true }
                 .popover(isPresented: $presented, arrowEdge: .bottom) {
                     SavedAreaDetails(areas: monitor.savedAreas, tracking: monitor.trackingEnabled)
                         .contentShape(Rectangle())
@@ -47,7 +47,7 @@ struct HomeVisitTracking: View {
             .frame(width: 20)
             .accessibilityHidden(true)
             Text(areas.count == 1 ? "1 area defined" : "\(areas.count) areas defined")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.primary.opacity(0.74))
         }
         .frame(height: 24)
     }
@@ -60,7 +60,7 @@ struct SavedAreaDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(areas.isEmpty ? "Track visits" : "Watch areas").font(.headline)
+            Text(areas.isEmpty ? "Track area visits" : "Watch areas").font(.headline)
             if !areas.isEmpty {
                 HStack(spacing: 14) {
                     layout
@@ -74,7 +74,7 @@ struct SavedAreaDetails: View {
             }
             Text(tracking
                  ? "Two consecutive sightings in an area start a visit. Checks speed up with movement and slow down when your dog rests."
-                 : "Visit tracking is off. Turn on Track visits to record when your dog enters or leaves a marked area.")
+                 : "Area visit tracking is off. Turn on Track area visits to record when your dog enters or leaves a marked area.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

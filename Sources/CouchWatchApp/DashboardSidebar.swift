@@ -59,14 +59,8 @@ struct DashboardPanel<Controls: View>: View {
     private var preparation: some View {
         ScrollViewReader { reader in
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    DetectionSettings(monitor: monitor)
-                    if monitor.trackingEnabled {
-                        AreaEditor(monitor: monitor)
-                    }
-                    DisplaySettings(monitor: monitor)
-                }
-                .padding(.bottom, 12)
+                AreaEditor(monitor: monitor)
+                    .padding(.bottom, 12)
             }
             .onChange(of: monitor.selectedArea) { _, id in reader.scrollTo(id) }
         }
@@ -275,7 +269,7 @@ struct DashboardPanel<Controls: View>: View {
         } else if monitor.trackingEnabled {
             (symbol, title, hint) = ("pawprint.fill", "Watching for visits", "Visits will appear when your dog enters a marked area.")
         } else {
-            (symbol, title, hint) = ("eye.slash", "Visit tracking is off", "Turn on Track visits to see activity here.")
+            (symbol, title, hint) = ("eye.slash", "Area visit tracking is off", "Turn on Track area visits to see activity here.")
         }
         return VStack(spacing: 7) {
             Image(systemName: symbol)

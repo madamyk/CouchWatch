@@ -35,14 +35,12 @@ Open **Settings** (⌘,) to see **General** and **Monitoring** side by side. Mon
 
 ## Prepare a watch
 
-![Camera setup with Couch and Bed marked in the preview and detection controls in the sidebar](docs/images/setup.png)
-
 1. In **Camera**, select **Prepare camera** and allow camera access. If either sound detector is enabled, the Mac checks microphone permission next.
-2. Position the Mac. With **Track visits** on, drag corners or edges to fit the couch. Choose **Add area** to place another outline, then name and color it. Choose the Mac preview orientation during preparation. It stays fixed during the session and does not affect the iPhone view or saved photos.
-3. Leave **Track visits** on for automatic checks and turn on the sounds you want to detect. Setup and **Settings** share the same tracking and sound preferences. Both sound detectors default to off. Changes persist even if you cancel setup.
-4. CouchWatch saves area layouts per camera and resolution. Choose **Save and return to standby** to finish setup, **Start monitoring** to begin now or **Cancel** to discard changes to the view.
+2. Position the Mac. Drag corners or edges to fit the couch. Choose **Add area** to place another outline, then name and color it. **Mirror preview** in setup and in **Settings** changes only the Mac preview. It does not affect the iPhone view or saved photos.
+3. Choose **Save** to store the areas for this camera and resolution or **Cancel** to discard area edits. Both close the preview. Saving keeps standby on if it was already on.
+4. On the main **Camera** screen, choose **Track area visits** and the sounds you want to detect, then choose **Start monitoring**. Both sound detectors default to off. To allow remote starts without starting a session, choose **Enable standby** from the Mac paw menu.
 
-With a saved view, **Camera** opens in standby. The camera and microphone are off. Hover over **Track visits** or its switch to see the saved layout, area names and how tracking works. A filled camera icon indicates a setup preview. During an active session, the **Camera** tab shows a small monochrome **LIVE** badge below the camera icon while the Mac receives fresh frames. Adjust detection here and choose **Start monitoring** on either device. Use **Edit camera view** to move an outline or check the framing. If the camera or resolution changes, CouchWatch stops startup and asks you to review the areas.
+Hover over **Track area visits** or its switch to see the saved layout, area names and how tracking works. A filled camera icon indicates a setup preview. During an active session, the **Camera** tab shows a small monochrome **LIVE** badge below the camera icon while the Mac receives fresh frames. Adjust detection here and choose **Start monitoring** on either device. Use **Edit camera view** to move an outline or check the framing. If the camera or resolution changes, CouchWatch stops startup and asks you to review the areas.
 
 Standby has no deadline. You can close Safari while you wait. On the Mac or iPhone, choose **Start monitoring** or **Start camera**, pick a duration or use **Until…** for a Warsaw time within the next six hours, then press **Start**. The timer begins when the Mac accepts the start, including camera warm-up. Canceling the picker leaves the session unstarted. The last fixed duration confirmed on the Mac is suggested on both devices. An iPhone choice applies only to that session.
 
@@ -60,7 +58,7 @@ From the first sighting and during movement, it follows the dog on preview frame
 
 In the Mac preview, a dashed green box means a recognized dog is in a marked area. Yellow means the dog is outside. A dashed blue box labeled **Tracking shape** shows where the camera still sees the shape of a previously recognized dog. The box updates on recognition checks. The sidebar shows the target recognition rate during search, active tracking and rest.
 
-Turn off **Track visits** for camera access without image recognition. Sound detection works independently. Leave the Mac on power with the lid open. While waiting for your paired iPhone, standby requests that macOS prevent idle system sleep. It cannot wake a sleeping Mac. Test remote startup with the screen locked before leaving home.
+Turn off **Track area visits** for camera access without image recognition. Sound detection works independently. Leave the Mac on power with the lid open. While waiting for your paired iPhone, standby requests that macOS prevent idle system sleep. It cannot wake a sleeping Mac. Test remote startup with the screen locked before leaving home.
 
 ## Connect an iPhone
 
@@ -92,7 +90,7 @@ For manual setup, check `tailscale serve status` first and use the command shown
 
 The **Camera** sidebar and the **Activity** and **Settings** headers share the same session controls. **Pause** turns off the camera, microphone and live stream. **Resume** continues the session with its original deadline. **End session** finishes it. You can also use the paw menu or your paired iPhone. You can always pause and resume on the Mac without a paired phone.
 
-On the Mac, open **Settings → Monitoring** to adjust detection during a session. On the iPhone, expand **Monitoring settings** below the session controls. Both panels show **Track visits**, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses. Standby carries them into the next session without changing Mac defaults. Tap the status icon or **Listening** at the top of the dashboard for details.
+On the Mac, open **Settings → Monitoring** to adjust detection during a session. On the iPhone, expand **Monitoring settings** below the session controls. Both panels show **Track area visits**, **Barking** and **Whimpering & howling**. Mac changes update the saved preferences. Phone changes apply immediately and last through pauses. Standby carries them into the next session without changing Mac defaults. Tap the status icon or **Listening** at the top of the dashboard for details.
 
 ### Ending a session
 
@@ -114,7 +112,7 @@ For fewer interruptions, open the bell and turn on **Limit dog alerts to one eve
 
 The Home Screen app tries to keep only the latest dog alert in Notification Center. Some iOS versions may still stack alerts or play a sound for each delivery. An alert describes an event. Tap it to check the current status. On supported iPhones, monitoring and alert switches can give a light tap when you toggle them.
 
-On standby, use **Notify on entry** below sound detection on either device. Each switch matches a saved area by name and colour. Changes sync through the Mac and persist across sessions. Turning off **Track visits** disables these switches and preserves your choices. The bell controls notification delivery separately.
+On standby, use **Notify on entry** below sound detection on either device. Each switch matches a saved area by name and colour. Changes sync through the Mac and persist across sessions. Turning off **Track area visits** disables these switches and preserves your choices. The bell controls notification delivery separately.
 
 You can also choose alerts in **Settings → Monitoring → iPhone notifications** on the Mac. Barking and whimpering/howling alerts are selected by default. You must also enable the corresponding sound detectors, which start off. Area alerts are opt-in for each named area in the current camera layout. After an upgrade, an alert shared by multiple default areas stays enabled only on the last configured layout. A confirmed entry, including a direct move into a selected area, can send an alert. Exits and unconfirmed sightings stay quiet. Each sound type and each area has its own one-minute cooldown during a session.
 
@@ -132,7 +130,7 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | Pause | Closes the stream, camera and microphone while keeping the session open until its deadline. |
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
 | End session | Saves an active or paused session and returns to standby. |
-| Track visits | Turn automatic visit tracking on or off. |
+| Track area visits | Turn automatic visit tracking on or off. |
 | Ignore short breaks | Defaults to 20 seconds. In Mac Settings → Monitoring, choose Off or a duration from 5 seconds to 3 minutes. Returning to the same area within the limit keeps one visit, including the break, without another entry alert. Longer breaks preserve the original end time. A confirmed visit elsewhere or a pause ends the visit. |
 | Sound detection | Change barking and whimpering/howling independently. Enabling either requires existing Mac microphone permission. The phone cannot grant permission or prompt the Mac. |
 | +30 min | Extends a locally started watch within the six-hour limit. |

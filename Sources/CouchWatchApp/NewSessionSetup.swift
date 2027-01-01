@@ -7,10 +7,10 @@ struct NewSessionSetup: View {
     let chooseDuration: () -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 16) {
             if monitor.canTrack {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 22) {
+                    HStack(alignment: .top, spacing: 22) {
                         HomeVisitTracking(monitor: monitor)
                         Divider()
                         VStack(spacing: 10) {
@@ -39,14 +39,14 @@ struct NewSessionSetup: View {
                 HStack(spacing: 12) {
                     if monitor.hasSavedView {
                         Button(action: chooseDuration) {
-                            Label("Start monitoring", systemImage: "play.fill").frame(width: 180)
+                            Label("Start monitoring", systemImage: "play.fill").frame(minWidth: 0, maxWidth: .infinity)
                         }
-                        .buttonStyle(PrimaryButtonStyle(.primary))
+                        .buttonStyle(PrimaryButtonStyle(.primary, height: 44))
                         .disabled(!monitor.canPrepare)
                         Button(action: monitor.prepare) {
-                            Label("Edit camera view", systemImage: "viewfinder").frame(width: 160)
+                            Label("Edit camera view", systemImage: "viewfinder").frame(minWidth: 0, maxWidth: .infinity)
                         }
-                        .buttonStyle(PrimaryButtonStyle(.secondary))
+                        .buttonStyle(PrimaryButtonStyle(.secondary, height: 44))
                         .disabled(!monitor.canPrepare)
                         .help("Preview the camera and adjust your saved areas.")
                     } else {
@@ -58,6 +58,7 @@ struct NewSessionSetup: View {
                         .help("Preview the camera and mark the areas to watch.")
                     }
                 }
+                .padding(.horizontal, 24)
             } else if monitor.loadingHistory {
                 ProgressView("Opening Activity…").progressViewStyle(PawProgressStyle(size: 32))
             } else {

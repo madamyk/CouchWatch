@@ -95,6 +95,7 @@ struct CouchWatchSettings: View {
     @EnvironmentObject private var updates: SoftwareUpdates
     @Environment(\.dogPalette) private var palette
     @ObservedObject var monitor: Monitor
+    @AppStorage("mirrorPreview") private var mirrorPreview = true
     @AppStorage("hideDockIcon") private var hidden = false
     @FocusState private var editingName: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -260,6 +261,9 @@ struct CouchWatchSettings: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Mac preferences").font(.headline)
             SettingsGroup {
+                SettingsToggle(title: "Mirror preview", symbol: "flip.horizontal", isOn: $mirrorPreview)
+                    .help("Mirror the Mac preview. The iPhone view and saved photos stay unchanged.")
+                Divider()
                 SettingsPair {
                     SettingsToggle(title: "Show in Dock", symbol: "dock.rectangle", isOn: Binding(
                         get: { !hidden },
@@ -356,7 +360,7 @@ struct EntryAlertToggle: View {
         .toggleStyle(.switch).controlSize(.small).tint(palette.accent)
         .disabled(!monitor.trackingEnabled)
         .accessibilityLabel("Notify on entry to " + area.name)
-        .help(monitor.trackingEnabled ? "Notify on entry to " + area.name : "Turn on Track visits to manage entry alerts.")
+        .help(monitor.trackingEnabled ? "Notify on entry to " + area.name : "Turn on Track area visits to manage entry alerts.")
     }
 }
 
@@ -426,20 +430,6 @@ private struct NotificationSettings: View {
     }
 }
 
-struct DisplaySettings: View {
-    @ObservedObject var monitor: Monitor
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Mac display").font(.headline)
-            SettingsGroup {
-                SettingsToggle(title: "Keep display awake", symbol: "sun.max",
-                               isOn: $monitor.keepDisplayAwake)
-            }
-            DisplayHint(keepAwake: monitor.keepDisplayAwake)
-        }
-    }
-}
-
 private struct DisplayHint: View {
     let keepAwake: Bool
     var body: some View {
@@ -455,7 +445,7 @@ struct VisitTrackingSettings: View {
     @ObservedObject var monitor: Monitor
 
     var body: some View {
-        SettingsToggle(title: "Track visits", symbol: "pawprint.fill", isOn: $monitor.trackingEnabled)
+        SettingsToggle(title: "Track area visits", symbol: "pawprint.fill", isOn: $monitor.trackingEnabled)
             .disabled(monitor.startingApprovedWatch || (!monitor.canTrack && !monitor.trackingEnabled))
     }
 }

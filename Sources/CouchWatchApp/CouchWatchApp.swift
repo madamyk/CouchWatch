@@ -199,11 +199,6 @@ struct Dashboard: View {
     @State private var selected: String?
     @State private var pendingDelete: Visit?
     @State private var phoneSetup = false
-    @State private var remindBeforeStart = false
-    private var startHint: String {
-        monitor.trackingEnabled ? "Choose how long to monitor visits." :
-            "Choose how long to run the camera without visit tracking."
-    }
     @AppStorage("mirrorPreview") private var mirrorPreview = true
 
     var body: some View {
@@ -231,7 +226,6 @@ struct Dashboard: View {
         }
         .background(palette.surface)
         .onChange(of: monitor.phase) { _, phase in
-            if phase != .preparing { remindBeforeStart = false }
             navigation.choosingDuration = false
             if phase == .preparing && !monitor.startingApprovedWatch { navigation.page = .camera }
             if phase == .armed {
@@ -242,12 +236,8 @@ struct Dashboard: View {
         .frame(minWidth: 910, minHeight: 560)
         .sheet(isPresented: $navigation.choosingDuration) {
             SessionDurationPicker(monitor: monitor) { choice in
-                let editing = preparing
                 navigation.choosingDuration = false
-                Task {
-                    if editing { await monitor.arm(choice) }
-                    else { await monitor.startOnMac(choice) }
-                }
+                Task { await monitor.startOnMac(choice) }
             }
         }
         .sheet(isPresented: $phoneSetup) { PhoneSetup(remote: monitor.remote) }
@@ -260,15 +250,6 @@ struct Dashboard: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Allow CouchWatch to use the microphone, then try again. To continue without sound detection, turn off both sound switches.")
-        }
-        .alert("Start without iPhone access?", isPresented: $remindBeforeStart) {
-            Button("Check iPhone setup…") { phoneSetup = true }
-            Button("Choose duration…") { navigation.choosingDuration = true }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(monitor.remote.access?.csrf == nil && !monitor.remote.hasSavedPairing
-                ? "Your iPhone isn’t paired. Pair it before you leave to check the camera and timeline from your phone."
-                : "The iPhone connection is off or reconnecting. Check iPhone setup before you leave so you can reach this Mac.")
         }
         .sheet(isPresented:Binding(get:{selected != nil},set:{if !$0 {selected = nil}})) {
             VStack(alignment:.trailing) {
@@ -507,7 +488,7 @@ struct Dashboard: View {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
                     .scaleEffect(x: mirrorPreview ? -1 : 1, y: 1)
                     .overlay {
-                        if monitor.trackingEnabled {
+                        if preparing || monitor.trackingEnabled {
                             AreaOverlay(monitor: monitor, transform: PreviewTransform(mirrored: mirrorPreview))
                         }
                     }
@@ -556,27 +537,12 @@ struct Dashboard: View {
                 mirrorControl.disabled(monitor.image == nil)
             }
 
-            Group {
-                Button {
-                    Task { await monitor.enableStandby() }
-                } label: {
-                    Label("Save and return to standby", systemImage: "checkmark")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(PrimaryButtonStyle(.primary))
-                .help("Save the camera view and return to standby with the camera and microphone off.")
-
-                Button {
-                    if PhoneSetupProgress(monitor.remote).readyForCheckIns { navigation.choosingDuration = true }
-                    else { remindBeforeStart = true }
-                } label: {
-                    Label(monitor.trackingEnabled ? "Start monitoring" : "Start camera", systemImage: "play.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(PrimaryButtonStyle(.secondary))
-                .help(startHint)
+            Button { monitor.saveCameraView() } label: {
+                Label("Save", systemImage: "checkmark").frame(maxWidth: .infinity)
             }
-            .disabled(!monitor.ready || !monitor.fresh)
+            .buttonStyle(PrimaryButtonStyle(.primary))
+            .disabled(!monitor.canSaveCameraView)
+            .help("Save the watch areas and close the preview.")
 
             Button { monitor.cancelPreparation() } label: {
                 Text("Cancel").frame(maxWidth: .infinity)
@@ -663,7 +629,10 @@ struct PrimaryButtonStyle: ButtonStyle {
 
     let compact: Bool
 
-    init(_ appearance: Appearance = .setup, compact: Bool = false) {
+    private let height: CGFloat
+
+    init(_ appearance: Appearance = .setup, compact: Bool = false, height: CGFloat = 40) {
+        self.height = height
         self.appearance = appearance
         self.compact = compact
     }
@@ -678,7 +647,7 @@ struct PrimaryButtonStyle: ButtonStyle {
         configuration.label
             .fontWeight(.semibold)
             .padding(.horizontal, watchControl ? (compact ? 9 : 12) : 0)
-            .frame(height: watchControl ? (compact ? 34 : 40) : nil)
+            .frame(height: watchControl ? (compact ? 34 : height) : nil)
             .foregroundStyle(neutral ? Color.primary : secondary ? tint : palette.onFill)
             .background(neutral ? palette.subtle : secondary ? tint.opacity(0.12) : palette.fill, in: shape)
             .overlay { if !neutral { shape.strokeBorder(tint.opacity(secondary ? 0.22 : 0.38)) } }

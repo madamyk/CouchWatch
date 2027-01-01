@@ -111,7 +111,7 @@ private struct PhoneWebView: NSViewRepresentable {
                     "move":index == 0, "reason":index == 0 ? "exit" : "lost",
                     "duration":seconds, "offset":offset / active, "width":seconds / active]
         }
-        let observation = tracking ? "Francis is on the couch" : (barks || whimpers ? "Visit tracking off" : "Camera only")
+        let observation = tracking ? "Francis is on the couch" : (barks || whimpers ? "Area visit tracking off" : "Camera only")
         var data: [String:Any] = ["csrf":"preview", "title":"Francis CouchWatch", "accent":accent,
                       "watch":running ? "latest" : "", "now":now, "until":start + Double(length),
                       "last":running ? now : 0, "lastDetection":running && tracking ? now - 2 : 0,
