@@ -5,7 +5,7 @@ import CouchWatch
 /// Only immutable snapshots leave the control actor. Storage work must
 /// use the same serial executor as the monitor, including lazy photo reads.
 struct DashboardReply {
-    enum Kind { case ready, report, storage, live }
+    enum Kind { case ready, report, storage, live, video }
     let kind: Kind
     let render: () -> Response
     init(_ kind: Kind, render: @escaping () -> Response) {
@@ -63,6 +63,11 @@ struct DashboardReply {
         addDetection(to: &status, armed: armed)
         addAppearance(to: &status)
         let live = remote.live
+        if live != nil {
+            let display = remote.videoDisplay.snapshot()
+            status["videoState"] = display.state.rawValue
+            status["videoTicket"] = display.ticket
+        }
         let media: [String:Any] = [
             "live": live?.lease.id ?? "", "ready": live?.ready ?? false,
             "audio": live?.hasSound ?? false, "fallback": live?.fallback ?? false,
@@ -120,7 +125,8 @@ struct DashboardReply {
             }
             details["sounds"] = watch.sounds.map { sound -> [String:Any] in
                 var item: [String:Any] = ["label":sound.kind.title, "time":sound.time.timeIntervalSince1970]
-                if sound.kind == .talk { item["talk"] = true }
+                if sound.kind.isMessage { item["talk"] = true }
+                if sound.kind == .video { item["video"] = true }
                 if let clip = sound.clipID { item["clip"] = clip.uuidString }
                 if let photo = sound.photo {
                     item["photo"] = photo.id.uuidString

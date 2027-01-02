@@ -127,6 +127,7 @@ Keep CouchWatch running and connected on the Mac. The dashboard can be closed. T
 | Watch live / Close live preview | Tap the × in the upper-right corner of the video to close it. Monitoring continues. |
 | Full screen | Turn the iPhone sideways or tap the lower-left corners icon. Turn upright or tap the icon again to return to the dashboard without ending the live check. |
 | Hold to talk | During a live check, record a voice message for your dog and release to play it on the Mac. |
+| Video message | Tap the camera beside **Hold to talk** to record a short selfie video for full-screen playback on the Mac. |
 | Pause | Closes the stream, camera and microphone while keeping the session open until its deadline. |
 | Resume monitoring | Continues the same session until its original deadline. You can pause and resume repeatedly. |
 | End session | Saves an active or paused session and returns to standby. |
@@ -149,11 +150,19 @@ Choose **Watch live** on the paired iPhone. Press **Hold to talk** below the vid
 
 Set **Talk volume** below **Hold to talk** or in **Settings → General → Talk volume** on the Mac. Both sliders share one setting on the Mac, starting at 60%. Click **Preview** in Mac settings to play a short chime. A preview doesn’t record a message or add an Activity marker.
 
-Messages and previews use the Mac’s built-in speakers even when headphones are selected. CouchWatch temporarily sets the speaker volume and unmutes the speakers, then restores both settings when playback finishes or stops. Other sounds playing through those speakers share the temporary volume. If the built-in speakers are unavailable, playback fails without switching to another output.
+Messages and previews use the Mac’s built-in speakers even when headphones are selected. CouchWatch temporarily sets the speaker volume and unmutes the speakers, then restores both settings when playback finishes or stops. Other sounds playing through those speakers share the temporary volume. If the built-in speakers are unavailable, playback fails without switching to another output. A change to headphones on the same output stops playback. CouchWatch only restores volume and mute while that output is connected to the internal speakers.
 
-The Mac can be locked with the display off as long as it stays awake. Talking works even with live room sound and dog sound detection turned off.
+Voice messages work while the Mac is locked with its display off as long as the Mac stays awake. Both message types work with live room sound and dog sound detection turned off.
 
-CouchWatch mutes the iPhone’s room audio while recording. During playback and for a short time afterward, the Mac feeds silence to live audio, dog sound detection and saved clips. Dog sounds during that time can be missed. Voice messages travel over the paired HTTPS connection and stay in memory only. A microphone marker in **Activity → Sounds** shows when playback started on the Mac. Select it to see **You spoke** and the timestamp. Only the timestamp is saved with the session.
+**Video messages** require an unlocked Mac with its main display awake. Tap the camera beside **Hold to talk** and allow camera and microphone access. Check the full frame in the mirrored selfie preview, then press **Hold to record video**. Release to send or slide off to cancel. Recording sends automatically after 10 seconds. The preview stays open between messages, including after a canceled recording. The microphone track is disabled between holds. Tap the camera again to return to voice mode.
+
+The dashboard remembers your camera choice in this browser. Closing the live check, leaving the dashboard or locking the Mac stops the camera. If video is selected, the preview reopens automatically when the live check is visible and the Mac is available again. Safari may ask for permission again.
+
+The video plays once, full screen on the Mac’s main display, with black borders as needed. Click anywhere on the video to dismiss it. The phone confirms playback once the first frame is ready and playback is advancing. Keep the live check open to watch your dog’s reaction. If the camera icon shows a lock, tap it for an explanation. **Keep display awake** can prevent idle display sleep when you start monitoring on the Mac. It doesn’t unlock the Mac or override lock policies. Only leave your Mac unlocked in a location where you trust everyone with physical access.
+
+CouchWatch checks the console session and display before opening the phone camera, before playback and during playback. A detected lock, user switch or display sleep cancels video. Closing the live check aborts pending uploads. A separate timer pauses playback if the Mac interface stops responding for half a second. Unlocking won’t replay a canceled message. macOS lock notifications and the lock flag in the session dictionary are undocumented, so lock detection is best effort. If session or display information is unavailable, CouchWatch disables video.
+
+CouchWatch mutes the iPhone’s room audio while recording. During playback and for a short time afterward, the Mac feeds silence to live audio, dog sound detection and saved clips. Dog sounds during that time can be missed. Voice and video messages travel over the paired HTTPS connection. CouchWatch processes them in memory and saves only the playback timestamp and message type. **Activity → Sounds** shows a microphone for **You spoke** and a video camera for **You sent a video**.
 
 ## Review a session
 
@@ -220,7 +229,7 @@ In a debug build choose **Developer → Preview iPhone Dashboard** (⌥⌘P) for
 - `Sources/CouchWatch` contains visit tracking, session history and timeline calculations.
 - In `Sources/CouchWatchApp`, `Monitor` coordinates a watch. `SessionAudio` handles sound episodes, `AreaLayoutStore` saves camera layouts and `VisitObservation` turns detection results into Mac and iPhone status updates. `DetectionSchedule` times recognition, `DogFollower` follows a selected dog between checks and `VisitPresence` verifies visual evidence against a confirmed sighting.
 - `Remote` manages the connection, pairing and live stream. `DashboardActions` handles authenticated commands, `DashboardContent` produces status and media responses, and `DashboardAssets` serves the same web files in the app and developer preview.
-- In `Resources/Web`, `app.js` connects the dashboard to the Mac. `activity.js`, `player.js` and `alerts.js` manage history, playback and notifications. `talk.js` uses MediaRecorder for short voice messages and decodes them offline on release. When adding a dashboard script, include it in `index.html`, `DashboardAssets.scripts` and `scripts/build-app`.
+- In `Resources/Web`, `app.js` connects the dashboard to the Mac. `activity.js`, `player.js` and `alerts.js` manage history, playback and notifications. `talk.js` uses MediaRecorder for voice and video. It decodes voice offline on release and sends video as H.264/AAC MP4 (up to 4 MiB). When adding a dashboard script, include it in `index.html`, `DashboardAssets.scripts` and `scripts/build-app`.
 
 ### Package a release
 

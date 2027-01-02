@@ -224,7 +224,7 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
     if (dragged && event.detail) event.stopPropagation();
   }, true);
   $('snapshot').onerror = hideSnapshot;
-  const soundKind = sound => sound.talk ? 'mic' : ({Barking:'bark', Whimpering:'whimper', Howling:'howl'}[sound.label] || 'bark');
+  const soundKind = sound => sound.video ? 'video' : sound.talk ? 'mic' : ({Barking:'bark', Whimpering:'whimper', Howling:'howl'}[sound.label] || 'bark');
   function chooseSound(sound) {
     selectedSound = sound.time;
     slider.value = String(activeSeconds(reviewSession, sound.time));
@@ -254,7 +254,8 @@ function createActivity({$, time, rangeTime, duration, indicatorIcon, notice, ge
       button.style.left = x + 'px';
       button.episodes = episodes;
       const first = episodes[0];
-      const kind = episodes.some(s => s.talk) ? 'mic' : episodes.every(s => s.label === first.label) ? soundKind(first) : 'bark';
+      const message = episodes.find(s => s.talk);
+      const kind = message ? soundKind(message) : episodes.every(s => s.label === first.label) ? soundKind(first) : 'bark';
       button.className = kind;
       const iconKey = kind + ':' + episodes.length;
       if (button.iconKey !== iconKey) {

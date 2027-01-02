@@ -57,6 +57,9 @@ extension Monitor: RemoteWatch {}
     @Published private(set) var dashboardNeedsReload = false
     let push: WebPush
     let talk: TalkPlayback
+    let videoDisplay: VideoDisplay
+    private var preparingVideo = false
+    var makeVideoPlayer: (Data) async throws -> TalkPlayer = { try await VideoPlayer($0) }
     weak var monitor: RemoteWatch?
     private var startController: Monitor? { monitor as? Monitor }
 
@@ -102,10 +105,11 @@ extension Monitor: RemoteWatch {}
          defaults: UserDefaults = .standard,
          locateCLI: @escaping () -> TailscaleCLI? = { TailscaleCLI.installed },
          resourceURL: URL? = Bundle.main.resourceURL,
-         talk: TalkPlayback? = nil,
+         talk: TalkPlayback? = nil, videoDisplay: VideoDisplay? = nil,
          makeServer: @escaping ServerFactory = { try LoopbackServer(port: $0, handle: $1) },
          checkAudioAuthorization: @escaping () -> Bool = { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
          makeView: (() -> LiveCapture)? = nil) {
+        self.videoDisplay = videoDisplay ?? VideoDisplay()
         self.talk = talk ?? TalkPlayback(defaults: defaults)
         self.checkAudioAuthorization = checkAudioAuthorization
         self.defaults = defaults
@@ -556,6 +560,23 @@ extension Monitor: RemoteWatch {}
                 if controller.hasPendingSave { return Response(507) }
             }
             return response
+        case .video:
+            guard !preparingVideo, !talk.playing else { return Response(409) }
+            preparingVideo = true
+            defer { preparingVideo = false }
+            guard let player = try? await makeVideoPlayer(request.body) else { return Response(422) }
+            // Loading media yields the control actor. Recheck pairing, watch, live
+            // lease and display before changing the speakers or showing anything.
+            guard !Task.isCancelled, pairing == access?.pairing?.id else { return Response(410) }
+            let checked = route(request)
+            guard checked.kind == .video else { return checked.render() }
+            let ticket = request.headers["x-video-ticket"]
+            guard let lease, lease === live?.lease else { return Response(410) }
+            let response = await talk.startVideo(player) { [videoDisplay] in
+                lease.valid() && videoDisplay.accepts(ticket)
+            }
+            if response.status == 204 { controller?.recordTalk(at: Date(), video: true) }
+            return response
         case .storage:
             guard reads < 4, controller?.historyUnavailable != true else { return Response(429) }
             reads += 1
@@ -609,11 +630,16 @@ extension Monitor: RemoteWatch {}
             switch path {
             case "/push/enable", "/push/check", "/push/disable", "/push/test", "/push/mute", "/push/limit":
                 return DashboardReply(push.configure(request, session: startController?.currentSessionID))
-            case "/talk", "/talk-volume":
+            case "/talk", "/talk-volume", "/talk-video", "/talk-video-check":
                 guard monitor.phase == .armed, monitor.fresh,
                       request.headers["x-watch"] == monitor.watchID else { return DashboardReply(409) }
                 guard let live, request.headers["x-view"] == live.lease.id,
                       live.lease.valid() else { return DashboardReply(410) }
+                if path == "/talk-video" || path == "/talk-video-check" {
+                    guard videoDisplay.accepts(request.headers["x-video-ticket"]) else { return DashboardReply(423) }
+                    if path == "/talk-video-check" { return DashboardReply(204) }
+                    return DashboardReply(.video) { Response(503) }
+                }
                 if path == "/talk-volume" {
                     guard let raw = request.headers["x-talk-volume"], let percent = Int(raw),
                           String(percent) == raw, (1...100).contains(percent) else { return DashboardReply(400) }

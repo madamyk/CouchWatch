@@ -119,12 +119,19 @@ public final class History {
                 time REAL NOT NULL, PRIMARY KEY(session,time)
             )
             """)
+        try execute("""
+            CREATE TABLE IF NOT EXISTS video_times(
+                session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                time REAL NOT NULL, PRIMARY KEY(session,time)
+            )
+            """)
         try transaction {
             // Media and talk markers commit independently of the heartbeat.
             // Include the latest durable event, also for older databases.
             try execute("""
                 UPDATE sessions SET end=MAX(seen,
                     COALESCE((SELECT MAX(time) FROM dog_sounds WHERE session=sessions.id), seen),
+                    COALESCE((SELECT MAX(time) FROM video_times WHERE session=sessions.id), seen),
                     COALESCE((SELECT MAX(time) FROM talk_times WHERE session=sessions.id), seen),
                     COALESCE((SELECT MAX(captured) FROM bark_photos WHERE session=sessions.id), seen),
                     COALESCE((SELECT MAX(seen) FROM visits WHERE session=sessions.id), seen))
@@ -214,8 +221,9 @@ public final class History {
     }
 
     public func recordSound(_ sound: DogSound, session: UUID) throws {
-        if sound.kind == .talk {
-            try execute("INSERT INTO talk_times SELECT id,?2 FROM sessions WHERE id=?1 AND end IS NULL AND start<=?2") {
+        if sound.kind.isMessage {
+            let table = sound.kind == .video ? "video_times" : "talk_times"
+            try execute("INSERT INTO \(table) SELECT id,?2 FROM sessions WHERE id=?1 AND end IS NULL AND start<=?2") {
                 sqlite3_bind_text($0, 1, session.uuidString, -1, transient)
                 sqlite3_bind_double($0, 2, sound.time.timeIntervalSince1970)
             }
@@ -297,6 +305,8 @@ public final class History {
             LEFT JOIN bark_photos p ON p.session=s.session AND p.time=s.time
             UNION ALL
             SELECT session,time,'talk',NULL,NULL,NULL FROM talk_times
+            UNION ALL
+            SELECT session,time,'video',NULL,NULL,NULL FROM video_times
             ORDER BY 1,2
             """) { q in
             var result = sqlite3_step(q)

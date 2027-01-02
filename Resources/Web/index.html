@@ -90,6 +90,7 @@
         <div class="screen">
           <img id="still" alt="Latest camera still" hidden>
           <video id="video" muted playsinline disablepictureinpicture hidden></video>
+          <video id="selfie" muted autoplay playsinline disablepictureinpicture hidden aria-label="Your camera preview"></video>
           <span id="playback" role="status" aria-atomic="true"></span>
           <span id="loading" aria-hidden="true" hidden>
             <svg viewBox="0 0 42 42" width="38" height="38" fill="currentColor">
@@ -122,13 +123,23 @@
           </button>
         </div>
         <div id="talkPanel" hidden>
-          <button type="button" class="primary" id="talk" aria-describedby="talkHint">
-            <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <rect x="9" y="2" width="6" height="13" rx="3" fill="currentColor" stroke="none"/>
-              <path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3"/>
-            </svg>
-            <span id="talkLabel">Hold to talk</span>
-          </button>
+          <div class="row" id="talkActions">
+            <button type="button" class="primary" id="talk" aria-describedby="talkHint">
+              <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <rect x="9" y="2" width="6" height="13" rx="3" fill="currentColor" stroke="none"/>
+                <path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3"/>
+              </svg>
+              <span id="talkLabel">Hold to talk</span>
+            </button>
+            <button type="button" id="videoToggle" aria-label="Video message" aria-pressed="false" aria-disabled="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 6-4v12l-6-4Z"/>
+              </svg>
+              <svg class="lock" width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+                <rect x="3.5" y="8" width="11" height="8" rx="2"/><path d="M6 9V6a3 3 0 0 1 6 0v3" fill="none" stroke="currentColor" stroke-width="2"/>
+              </svg>
+            </button>
+          </div>
           <p id="talkHint" role="status"></p>
           <div class="row" id="talkLevels">
             <label for="talkVolume">Talk volume</label>
@@ -203,6 +214,13 @@
     </div>
     <footer id="version"></footer>
   </div>
+  <dialog id="videoHelp" aria-labelledby="videoTitle" aria-describedby="videoReason">
+    <h3 id="videoTitle">Video unavailable</h3>
+    <p id="videoReason"></p>
+    <p>To prevent display sleep, turn on <strong>Keep display awake</strong> in CouchWatch settings and start monitoring on the Mac. The Mac must stay unlocked.</p>
+    <p>You can still send a voice message.</p>
+    <button class="primary" id="closeVideoHelp">Got it</button>
+  </dialog>
   <dialog id="alerts" aria-labelledby="alertTitle">
     <h3 id="alertTitle" tabindex="-1" autofocus>Get notified</h3>
     <button id="dismissAlerts" aria-label="Close notification settings">

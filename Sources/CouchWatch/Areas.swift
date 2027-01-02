@@ -151,7 +151,9 @@ public extension Seat {
 
 public struct DogSound: Equatable, Identifiable {
     public enum Kind: String, CaseIterable {
-        case bark, whimper, howl, talk
+        case bark, whimper, howl, talk, video
+
+        public var isMessage: Bool { self == .talk || self == .video }
 
         // Owner speech is a timeline marker only, never a classifier result.
         public static let detected: [Kind] = [.bark, .whimper, .howl]
@@ -162,6 +164,7 @@ public struct DogSound: Equatable, Identifiable {
             case .whimper: return "Whimpering"
             case .howl: return "Howling"
             case .talk: return "You spoke"
+            case .video: return "You sent a video"
             }
         }
     }

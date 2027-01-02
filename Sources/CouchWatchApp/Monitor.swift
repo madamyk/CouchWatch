@@ -203,13 +203,13 @@ import CouchWatch
         safety.attach(microphone: source)
     }
 
-    func recordTalk(at time: Date) {
+    func recordTalk(at time: Date, video: Bool = false) {
         guard phase == .armed, let id = session?.id, let history else { return }
-        let marker = DogSound(kind: .talk, time: time)
+        let marker = DogSound(kind: video ? .video : .talk, time: time)
         worker.submit({ try history.recordSound(marker, session: id) }) { [weak self] result in
             guard let self, self.session?.id == id else { return }
             if case .success = result { self.receiveAudio(.episode(marker), sessionID: id) }
-            else { diagnostic(.tracking, "Couldn’t save voice message timestamp.") }
+            else { diagnostic(.tracking, "Couldn’t save message timestamp.") }
         }
     }
 
@@ -230,7 +230,7 @@ import CouchWatch
             } else {
                 session?.sounds.append(sound)
             }
-            if sound.kind != .talk {
+            if !sound.kind.isMessage {
                 remote.push.notify(.sound(sound.kind), session: sessionID, preferences: alerts, dogName: dogName)
             }
         case let .photo(time, photo):

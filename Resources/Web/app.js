@@ -69,8 +69,8 @@ function notice(message = '') {
   $('notice').textContent = message;
   $('notice').hidden = !message;
 }
-async function request(path, headers, keepalive = false, body) {
-  const options = {cache:'no-store', credentials:'same-origin', signal:AbortSignal.timeout(6000)};
+async function request(path, headers, keepalive = false, body, signal) {
+  const options = {cache:'no-store', credentials:'same-origin', signal:signal ?? AbortSignal.timeout(6000)};
   if (path === '/status' && dashboardVersion) options.headers = {'X-Dashboard-Version':dashboardVersion, 'X-History-Mode':'split'};
   if (headers) Object.assign(options, {
     method:'POST', headers:{'X-CSRF':status?.csrf || '', 'X-Watch':status?.watch || '', ...headers}, keepalive, body
@@ -90,6 +90,7 @@ const indicators = {
   whimper: ['Whimpering', 'M5 9q3 3 0 6M10 6q6 6 0 12M15 3q9 9 0 18'],
   howl: ['Howling', 'M19 17A9 9 0 0 1 7 4a9 9 0 1 0 12 13ZM17 2v6M14 5h6M21 9v3M19.5 10.5h3'],
   clip: ['Saved clip', 'M6 4l13 8-13 8Z'],
+  video: ['Video message', 'M4 5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM15 10l6-4v12l-6-4Z'],
   camera: ['Photo', 'M2 7h5l2-3h6l2 3h5v13H2ZM16 13a4 4 0 1 0-8 0a4 4 0 1 0 8 0'],
   unavailable: ['Detection unavailable', 'M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z M12 9v5 M12 17v.1']
 };

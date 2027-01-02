@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 // A deliberately small HTTP/1.1 endpoint behind Serve. One request per
-// connection. Only the live talk endpoint accepts a bounded, fixed-size PCM body.
+// connection. Only the two message endpoints accept bounded, fixed-length bodies.
 struct Request {
     let method: String
     let path: String
@@ -35,7 +35,11 @@ struct Request {
             }
             guard fields["transfer-encoding"] == nil, fields["content-encoding"] == nil else { return nil }
             let raw = fields["content-length"] ?? "0"
-            if method == "POST", path == "/talk" {
+            if method == "POST", path == "/talk-video" {
+                guard fields["content-type"] == "video/mp4",
+                      let size = Int(raw), String(size) == raw, (12...VideoMessage.maxBytes).contains(size) else { return nil }
+                length = size
+            } else if method == "POST", path == "/talk" {
                 guard fields["content-type"] == "application/octet-stream",
                       let size = Int(raw), String(size) == raw, VoiceMessage.valid(bytes: size) else { return nil }
                 length = size
@@ -45,6 +49,18 @@ struct Request {
             }
             headers = fields
         }
+    }
+
+    // Check an upload with the same authenticated, bodyless command used
+    // before opening the camera. The complete POST is checked again on arrival.
+    init?(checkingUpload head: Head) {
+        guard head.method == "POST", head.path == "/talk-video" else { return nil }
+        method = head.method
+        path = "/talk-video-check"
+        var fields = head.headers
+        fields["content-length"] = "0"
+        headers = fields
+        body = Data()
     }
 
     init?(_ bytes: Data) {
@@ -175,6 +191,7 @@ private final class SocketPool: @unchecked Sendable {
     private let queue = DispatchQueue(label: "CouchWatch.http", qos: .userInitiated)
     let listener: NWListener
     private var connections: [ObjectIdentifier:NWConnection] = [:]
+    private var videoUploads = Set<ObjectIdentifier>()
     private var jobs: [ObjectIdentifier:Task<Void, Never>] = [:]
     private let handle: LoopbackServer.Handler
     private var stopped = false
@@ -207,9 +224,9 @@ private final class SocketPool: @unchecked Sendable {
             self.connections[ObjectIdentifier(client)] = client
             client.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + 8) { [weak self, weak client] in
-                if let client { self?.close(client) }
+                if let client, self?.videoUploads.contains(ObjectIdentifier(client)) == false { self?.close(client) }
             }
-            self.receive(client, Data(), head: nil)
+            self.receive(client, Incoming())
         }
         listener.start(queue: queue)
     }
@@ -225,40 +242,75 @@ private final class SocketPool: @unchecked Sendable {
     private func close(_ client: NWConnection) {
         let id = ObjectIdentifier(client)
         connections[id] = nil
+        videoUploads.remove(id)
         jobs.removeValue(forKey: id)?.cancel()
         client.cancel()
     }
 
-    private func receive(_ client: NWConnection, _ buffer: Data, head: Request.Head?) {
-        let remaining = (head?.length ?? 16384) - buffer.count
-        // Coalesce a fragmented upload instead of copying the whole body for each packet.
-        let minimum = head == nil ? 1 : min(remaining, 32768)
+    // One accumulator per connection, confined to queue. Avoid copying a
+    // multi-megabyte upload each time Network delivers another fragment.
+    private final class Incoming: @unchecked Sendable {
+        var head: Request.Head?
+        var data = Data()
+    }
+
+    private func receive(_ client: NWConnection, _ input: Incoming) {
+        let remaining = (input.head?.length ?? 16384) - input.data.count
+        let minimum = input.head == nil ? 1 : min(remaining, 32768)
         client.receive(minimumIncompleteLength: minimum, maximumLength: remaining) {
             [weak self] chunk, _, complete, error in
             guard let self, self.connections[ObjectIdentifier(client)] != nil else { return }
             guard error == nil, let chunk, !chunk.isEmpty else { self.close(client); return }
-            let data = buffer + chunk
-            if let head {
-                self.readBody(client, head, data, complete)
-            } else if let end = data.range(of: Data("\r\n\r\n".utf8))?.upperBound {
-                guard let header = Request.Head(data.prefix(upTo: end)) else {
+            input.data.append(chunk)
+            if input.head == nil {
+                guard let end = input.data.range(of: Data("\r\n\r\n".utf8))?.upperBound else {
+                    if !complete && input.data.count < 16384 { self.receive(client, input) }
+                    else { self.reply(client, nil) }
+                    return
+                }
+                guard let header = Request.Head(input.data.prefix(upTo: end)) else {
                     self.reply(client, nil)
                     return
                 }
-                self.readBody(client, header, Data(data[end...]), complete)
-            } else if !complete && data.count < 16384 {
-                self.receive(client, data, head: nil)
-            } else {
-                self.reply(client, nil)
+                input.head = header
+                input.data = Data(input.data[end...])
+                if let check = Request(checkingUpload: header) {
+                    self.authorizeVideo(client, check, input, complete)
+                    return
+                }
+                input.data.reserveCapacity(header.length)
+            }
+            self.readBody(client, input, complete)
+        }
+    }
+
+    private func authorizeVideo(_ client: NWConnection, _ check: Request, _ input: Incoming, _ complete: Bool) {
+        guard budget.admit(check) else { send(client, Response(429)); return }
+        let id = ObjectIdentifier(client)
+        jobs[id] = Task { @MainActor [weak self, handle, queue] in
+            guard !Task.isCancelled else { return }
+            let response = await handle(check)
+            queue.async { [weak self] in
+                guard let self, self.connections[id] === client, let header = input.head else { return }
+                self.jobs[id] = nil
+                guard response.status == 204 else { self.send(client, response); return }
+                guard self.videoUploads.count < 2 else { self.send(client, Response(429)); return }
+                self.videoUploads.insert(id)
+                self.queue.asyncAfter(deadline: .now() + 25) { [weak self, weak client] in
+                    if let client { self?.close(client) }
+                }
+                input.data.reserveCapacity(header.length)
+                self.readBody(client, input, complete)
             }
         }
     }
 
-    private func readBody(_ client: NWConnection, _ head: Request.Head, _ body: Data, _ complete: Bool) {
-        if body.count < head.length && !complete {
-            receive(client, body, head: head)
+    private func readBody(_ client: NWConnection, _ input: Incoming, _ complete: Bool) {
+        guard let head = input.head else { reply(client, nil); return }
+        if input.data.count < head.length && !complete {
+            receive(client, input)
         } else {
-            reply(client, Request(head, body: body))
+            reply(client, Request(head, body: input.data))
         }
     }
 

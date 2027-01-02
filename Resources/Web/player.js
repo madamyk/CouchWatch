@@ -11,7 +11,7 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
   let expanded = false;
   function setFullscreen(enabled) {
     // A modal makes the player inert. Never hide its close button on rotation.
-    if (enabled && ($('photo').open || $('durationPicker').open)) return;
+    if (enabled && ($('videoHelp').open || $('photo').open || $('durationPicker').open)) return;
     expanded = enabled;
     if (enabled) document.documentElement.setAttribute('data-fullscreen', '');
     else document.documentElement.removeAttribute('data-fullscreen');
@@ -251,8 +251,8 @@ function createPlayer({$, time, request, refresh, getStatus, notice, invalidate,
     get active() { return !!view; },
     get starting() { return starting; },
     render(data) {
-      talk.render(data.talkVolume);
       if (view && (data.live !== view.id || !data.fresh)) end(false);
+      talk.render(data.talkVolume, data.videoState, data.videoTicket);
       $('watch').hidden = !data.watch || !!view || starting;
       $('watch').disabled = !data.fresh;
       if (view) updatePlayer(data);

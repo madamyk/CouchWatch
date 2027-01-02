@@ -5,7 +5,7 @@ import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
 
 const asset = file => readFileSync(new URL('../Resources/Web/' + file, import.meta.url), 'utf8');
-const startRequests = [], voiceMessages = [];
+const startRequests = [], voiceMessages = [], videoMessages = [];
 const elements = new Map(), intervals = new Map(), events = {}, calls = [];
 const element = () => ({
   style: {setProperty(key, value) { this[key] = value; }},
@@ -25,7 +25,7 @@ const document = {
   addEventListener(name, callback) { events[name] = callback; }
 };
 let paired = false, offline = false, rejectSave = false;
-let delayDetail, delayVolume, viewerBeforeLive, lastResumeHeader;
+let slowUpload, delayDetail, delayVolume, viewerBeforeLive, lastResumeHeader;
 const state = {
   talkVolume:60, dashboardVersion:'active', canTrack: true, icon: '/apple-touch-icon.png?v=FD90BC', accent: '#FD90BC', title:'CouchWatch', sessions:[], watch: 'first', csrf: 'test-token', live: '', visits: [], fresh: true,
   now: 10000, until: 13600, last: 9999, observation: 'On couch', canExtend: true
@@ -156,6 +156,22 @@ async function fetch(path, options) {
     state.talkVolume = Number(options.headers['X-Talk-Volume']);
     return new Response(null,{status:204});
   }
+  if (path === '/talk-video-check') {
+    assert.equal(options.headers['X-View'], state.live);
+    return new Response(null, {status:state.videoTicket === options.headers['X-Video-Ticket'] ? 204 : 423});
+  }
+  if (path === '/talk-video') {
+    assert.equal(options.headers['X-View'], state.live);
+    assert.equal(options.headers['Content-Type'], 'video/mp4');
+    assert.equal(options.headers['X-Video-Ticket'], state.videoTicket);
+    assert.equal(options.body.type, 'video/mp4');
+    if (slowUpload) return new Promise((resolve, reject) => {
+      slowUpload.signal = options.signal;
+      options.signal.addEventListener('abort', () => reject(new Error('Canceled')));
+    });
+    videoMessages.push(options.body);
+    return new Response(null,{status:204, headers:{'X-Playback-Ms':'500'}});
+  }
   if (path === '/talk') {
     assert.equal(options.headers['X-View'], state.live);
     assert.equal(options.headers['Content-Type'], 'application/octet-stream');
@@ -193,7 +209,7 @@ let subscriptions = 0, unsubscriptions = 0, activeSubscription = null, failCheck
 const browser = createContext({
   localStorage:sessionStorage, setTimeout, clearTimeout,
   location, history, sessionStorage,
-  document, window:document, fetch, URL, AbortSignal, atob,
+  document, window:document, fetch, URL, AbortSignal, AbortController, atob,
   navigator:{standalone:true, serviceWorker:{
     register: async path => assert.equal(path, '/push.js'),
     ready: Promise.resolve({pushManager:{
@@ -506,10 +522,13 @@ browser.AudioContext = class { resume() { return new Promise(() => {}); } };
 browser.Blob = Blob;
 browser.performance = {now: () => clockMs};
 document.MediaRecorder = browser.MediaRecorder = class {
-  static isTypeSupported(type) { return type === 'audio/mp4'; }
+  static isTypeSupported(type) { return type === 'audio/mp4' || type === 'video/mp4'; }
   constructor(source, options) {
-    assert.equal(source, stream);
-    assert.equal(options.mimeType, 'audio/mp4');
+    if (source === stream) assert.equal(options.mimeType, 'audio/mp4');
+    else {
+      assert.equal(source, selfieStream);
+      assert.equal(options.mimeType, 'video/mp4');
+    }
     recorder = this;
   }
   start() {
@@ -602,6 +621,137 @@ await setImmediate();
 assert.match($('talkHint').textContent,/No audio captured/);
 assert.equal(voiceMessages.length,2);
 assert.equal(talk.disabled,false);
+// Locked controls explain the restriction without opening the camera.
+const toggle = $('videoToggle');
+state.videoState = 'locked';
+await events.pageshow();
+assert.equal(toggle.getAttribute('aria-disabled'), 'true');
+await toggle.onclick();
+assert.ok($('videoHelp').open);
+assert.match($('videoReason').textContent, /locked/);
+$('closeVideoHelp').onclick();
+assert.equal($('videoHelp').open, false);
+state.videoState = 'ready';
+state.videoTicket = 'first-ticket';
+await events.pageshow();
+assert.equal(toggle.getAttribute('aria-disabled'), 'false');
+state.videoTicket = 'changed-before-open';
+await toggle.onclick();
+assert.equal(toggle.getAttribute('aria-disabled'), 'true');
+assert.match($('talkHint').textContent, /Video canceled/);
+await events.pageshow();
+let cameraStops = 0, cameraOpens = 0;
+const cameraTrack = kind => ({kind, readyState:'live', enabled:true, muted:false, stop() { cameraStops++; }});
+const micTrack = cameraTrack('audio'), videoTrack = cameraTrack('video');
+const selfieStream = {getTracks:() => [micTrack, videoTrack], getAudioTracks:() => [micTrack]};
+$('selfie').play = async () => {};
+browser.navigator.mediaDevices.getUserMedia = async constraints => {
+  assert.equal(constraints.video.facingMode, 'user');
+  cameraOpens++;
+  return selfieStream;
+};
+await toggle.onclick();
+assert.equal(micTrack.enabled, false);
+assert.equal($('selfie').srcObject, selfieStream);
+assert.equal($('talkLabel').textContent, 'Hold to record video');
+await hold();
+assert.equal(micTrack.enabled, true);
+speak(500);
+state.videoState = 'locked';
+state.videoTicket = null;
+await events.pageshow();
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(videoMessages.length, 0);
+assert.equal(cameraStops, 2);
+assert.equal($('selfie').srcObject, null);
+assert.match($('talkHint').textContent, /Video canceled/);
+state.videoState = 'ready';
+state.videoTicket = 'second-ticket';
+await events.pageshow();
+await setImmediate();
+assert.equal(cameraOpens, 2, 'Unlock restores the selected preview');
+assert.equal(session.get('couchwatch.talk.video'), '1');
+assert.equal(timers.has(30000), false, 'The startup timeout cannot expire a ready preview');
+await hold();
+speak(500);
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(videoMessages.length, 1);
+assert.equal(cameraStops, 2);
+assert.equal(micTrack.enabled, false);
+assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+assert.equal($('talkLabel').textContent, 'Playing on Mac');
+timers.get(650)();
+assert.equal($('talkLabel').textContent, 'Hold to record video');
+assert.equal($('selfie').srcObject, selfieStream);
+await hold();
+assert.equal(micTrack.enabled, true);
+speak(500);
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(videoMessages.length, 2, 'A second hold records video without toggling again');
+assert.equal(micTrack.enabled, false);
+timers.get(650)();
+await hold();
+talk.onpointermove({...finger, clientY:-10});
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(cameraStops, 2);
+assert.equal(cameraOpens, 2, 'Repeated holds reuse the same preview stream');
+assert.equal($('selfie').srcObject, selfieStream);
+assert.equal(micTrack.enabled, false);
+assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+await toggle.onclick();
+assert.equal(session.get('couchwatch.talk.video'), '0');
+assert.equal(cameraStops, 4);
+assert.equal($('talkLabel').textContent, 'Hold to talk');
+await events.pageshow();
+assert.equal($('selfie').srcObject, null);
+await toggle.onclick();
+videoTrack.onmute();
+await events.pageshow();
+await setImmediate();
+assert.equal(cameraOpens, 3, 'A camera interruption does not start a permission retry loop');
+assert.equal($('selfie').srcObject, null);
+await toggle.onclick();
+videoTrack.muted = true; // State changed with the event still queued.
+talk.onpointerdown(finger);
+await setImmediate();
+assert.equal($('selfie').srcObject, null);
+videoTrack.muted = false;
+await toggle.onclick();
+talk.onpointerdown(finger);
+micTrack.onmute(); // Before MediaRecorder.onstart.
+await setImmediate();
+assert.equal($('selfie').srcObject, null);
+await toggle.onclick();
+await hold();
+speak(500);
+micTrack.muted = true;
+talk.onpointerup(finger);
+await setImmediate();
+micTrack.muted = false;
+assert.equal(videoMessages.length, 2);
+assert.equal($('selfie').srcObject, null);
+
+slowUpload = {};
+await toggle.onclick();
+await hold();
+speak(500);
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(slowUpload.signal.aborted, false);
+state.videoState = 'locked';
+state.videoTicket = null;
+await events.pageshow();
+assert.equal(slowUpload.signal.aborted, true);
+assert.match($('talkHint').textContent, /canceled/);
+slowUpload = null;
+assert.match(asset('style.css'), /#selfie\s*\{[^}]*object-fit:contain/);
+assert.equal(videoMessages.length, 2);
+browser.navigator.mediaDevices.getUserMedia = permission;
+console.log('Video preview, lock explanation, interrupted recording, send and cancel passed.');
 browser.setTimeout = setTimeout;
 browser.clearTimeout = clearTimeout;
 await hold();
@@ -652,7 +802,24 @@ assert.equal(locks, 1);
 assert.equal($('video').muted, true);
 await events.focus();
 assert.equal(calls.filter(p => p === '/live').length, 2);
+state.videoState = 'ready';
+state.videoTicket = 'resumed-ticket';
+slowUpload = {};
+browser.navigator.mediaDevices.getUserMedia = async () => selfieStream;
+await events.pageshow();
+await setImmediate();
+assert.equal($('selfie').srcObject, selfieStream, 'Video preference survives a new live view');
+await hold();
+speak(500);
+talk.onpointerup(finger);
+await setImmediate();
+assert.equal(slowUpload.signal.aborted, false);
 $('end').onclick();
+assert.equal(slowUpload.signal.aborted, true, 'Closing a live check aborts pending uploads');
+assert.equal($('selfie').srcObject, null);
+assert.equal(session.get('couchwatch.talk.video'), '1');
+slowUpload = null;
+browser.navigator.mediaDevices.getUserMedia = permission;
 assert.equal(locks, 0);
 document.hidden = true;
 events.visibilitychange();
@@ -661,9 +828,13 @@ await events.visibilitychange();
 assert.equal(state.live, '', 'Explicitly closed previews stay closed');
 browser.navigator.wakeLock.request = async () => { throw new Error('Power saving'); };
 landscape.matches = true;
+browser.navigator.mediaDevices.getUserMedia = async () => selfieStream;
 await $('watch').onclick();
 assert.equal(expanded(), true);
 await setImmediate();
+assert.equal($('selfie').srcObject, selfieStream);
+await toggle.onclick();
+browser.navigator.mediaDevices.getUserMedia = permission;
 assert.equal($('video').muted, true, 'A new live check always starts muted');
 assert.equal($('sound').getAttribute('data-action'), 'unmute');
 const play = $('video').play;
@@ -1531,3 +1702,37 @@ assert.equal($('arm').hidden, false);
 console.log('An outdated dashboard refreshes once and keeps pairing.');
 
 console.log('Native voice recording, offline decoding, silence rejection and hold limits passed.');
+
+// A fresh page reads the saved preference but only opens a camera in an eligible live view.
+{
+  const prefs = new Map([['couchwatch.talk.video', '1']]);
+  let view, opens = 0;
+  async function loadTalk() {
+    const page = Object.fromEntries([...elements.keys()].map(id => [id, element()]));
+    page.selfie.play = async () => {};
+    const create = runInNewContext(asset('talk.js') + '\ncreateTalk', {
+      localStorage:{getItem:key => prefs.get(key), setItem:(key, value) => prefs.set(key, value)},
+      document:{hidden:false}, window:{...element(), MediaRecorder:browser.MediaRecorder},
+      navigator:{mediaDevices:{getUserMedia:async () => { opens++; return selfieStream; }}},
+      setTimeout, clearTimeout
+    });
+    const panel = create({$:id => page[id], request:async () => {}, getView:() => view});
+    panel.render(60, 'ready', 'available');
+    await setImmediate();
+    return {panel, page};
+  }
+  const first = await loadTalk();
+  assert.equal(opens, 0);
+  view = {id:'active'};
+  first.panel.render(60, 'locked', null);
+  assert.equal(opens, 0);
+  first.panel.render(60, 'ready', 'available');
+  await setImmediate();
+  assert.equal(opens, 1);
+  assert.equal(first.page.selfie.srcObject, selfieStream);
+  await first.page.videoToggle.onclick();
+  const second = await loadTalk();
+  assert.equal(opens, 1);
+  assert.equal(second.page.selfie.srcObject, undefined);
+  console.log('Saved video and voice choices across fresh dashboard loads passed.');
+}

@@ -8,8 +8,8 @@
   <key>CFBundleDisplayName</key><string>CouchWatch</string>
   <key>CFBundleName</key><string>CouchWatch</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>8</string>
-  <key>CFBundleShortVersionString</key><string>0.2.11</string>
+  <key>CFBundleVersion</key><string>9</string>
+  <key>CFBundleShortVersionString</key><string>0.2.12</string>
   <key>SUFeedURL</key><string>https://github.com/madamyk/CouchWatch/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>j1bVN6yDHnaJswdPqDLEiOXf1TZ8L5hhrGQGPuJKGzE=</string>
   <key>SURequireSignedFeed</key><true/>

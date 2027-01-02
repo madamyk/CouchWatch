@@ -3,6 +3,8 @@ import AudioToolbox
 /// Address the speakers themselves, even when macOS is using a different output.
 protocol TalkSpeakers {
     var uid: String { get }
+    var isInternal: Bool { get }
+    func observeSource(on queue: DispatchQueue, check: @escaping () -> Void) -> (() -> Void)?
     var volume: Float? { get }
     var muted: Bool? { get }
     func setVolume(_ value: Float) -> Bool
@@ -12,23 +14,47 @@ protocol TalkSpeakers {
 struct BuiltInSpeakers: TalkSpeakers {
     private let device: AudioDeviceID
     let uid: String
+    private let hasSource: Bool
+
+    // A headphone jack can switch sources while keeping the device UID.
+    // Once a source was available, an unreadable source is not safe either.
+    var isInternal: Bool {
+        guard Self.deviceUID(device) == uid else { return false }
+        return Self.checkOutput(device, uid: uid) == hasSource
+    }
+
+    // nil means unavailable or not an internal speaker. The Boolean records
+    // whether this output has a selectable source that must stay on "ispk".
+    private static func checkOutput(_ device: AudioDeviceID, uid: String) -> Bool? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDataSource,
+            mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        if AudioObjectHasProperty(device, &address) {
+            guard values(device, address.mSelector, address.mScope).first == 0x6973706B else { return nil }
+            return true
+        }
+        let streams = values(device, kAudioDevicePropertyStreams, kAudioDevicePropertyScopeOutput)
+        guard !streams.isEmpty, uid == "BuiltInSpeakerDevice" || streams.contains(where: {
+            values($0, kAudioStreamPropertyTerminalType).first == kAudioStreamTerminalTypeSpeaker
+        }) else { return nil }
+        return false
+    }
+
+    func observeSource(on queue: DispatchQueue, check: @escaping () -> Void) -> (() -> Void)? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDataSource,
+            mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        let listener: AudioObjectPropertyListenerBlock = { _, _ in check() }
+        guard hasSource, AudioObjectAddPropertyListenerBlock(device, &address, queue, listener) == noErr else {
+            return nil
+        }
+        return { AudioObjectRemovePropertyListenerBlock(device, &address, queue, listener) }
+    }
 
     static func find() -> BuiltInSpeakers? {
         for device in values(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices) {
             guard values(device, kAudioDevicePropertyTransportType).first == kAudioDeviceTransportTypeBuiltIn,
                   let uid = deviceUID(device) else { continue }
-            let streams = values(device, kAudioDevicePropertyStreams, kAudioDevicePropertyScopeOutput)
-            guard !streams.isEmpty else { continue }
-            // A wired headphone jack can also report built-in transport. On Macs
-            // with a shared output, require the internal speaker source ('ispk').
-            if let source = values(device, kAudioDevicePropertyDataSource, kAudioDevicePropertyScopeOutput).first {
-                guard source == 0x6973706B else { continue }
-            } else {
-                guard uid == "BuiltInSpeakerDevice" || streams.contains(where: {
-                    values($0, kAudioStreamPropertyTerminalType).first == kAudioStreamTerminalTypeSpeaker
-                }) else { continue }
-            }
-            return BuiltInSpeakers(device: device, uid: uid)
+            guard let hasSource = checkOutput(device, uid: uid) else { continue }
+            return BuiltInSpeakers(device: device, uid: uid, hasSource: hasSource)
         }
         return nil
     }
@@ -51,6 +77,7 @@ struct BuiltInSpeakers: TalkSpeakers {
     }
 
     private func write(_ key: AudioObjectPropertySelector, _ value: UInt32) -> Bool {
+        guard isInternal else { return false }
         var address = AudioObjectPropertyAddress(mSelector: key, mScope: kAudioDevicePropertyScopeOutput,
                                                  mElement: kAudioObjectPropertyElementMain)
         var data = value

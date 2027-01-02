@@ -9,12 +9,13 @@ extension DogSound.Kind {
         case .whimper: "wave.3.right"
         case .howl: "moon.stars.fill"
         case .talk: "mic.fill"
+        case .video: "video.fill"
         }
     }
 
     func tint(_ palette: DogPalette) -> Color {
         switch self {
-        case .bark, .talk: palette.accent
+        case .bark, .talk, .video: palette.accent
         case .whimper: Accent(palette.dark ? 0x78DBEC : 0x08798D).color
         case .howl: Accent(palette.dark ? 0xBDAAFF : 0x7044C8).color
         }
@@ -83,7 +84,7 @@ struct SoundBadge: View {
     @Environment(\.dogPalette) private var palette
     var body: some View {
         let first = marker.sounds[marker.sounds.startIndex].kind
-        let kind: DogSound.Kind = marker.sounds.contains { $0.kind == .talk } ? .talk : first
+        let kind: DogSound.Kind = marker.sounds.first { $0.kind.isMessage }?.kind ?? first
         let tint = marker.sounds.allSatisfy { $0.kind == kind } ? kind.tint(palette) : palette.accent
         TimelineBadge(symbol: kind.symbol, tint: tint, active: active)
         .overlay(alignment: .topTrailing) {
