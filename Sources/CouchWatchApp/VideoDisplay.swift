@@ -91,10 +91,10 @@ final class VideoDisplay: @unchecked Sendable {
         let display = CGMainDisplayID()
         guard display != kCGNullDirectDisplay else { return .unknown }
         return evaluate(session: CGSessionCopyCurrentDictionary() as? [String:Any],
-                        active: CGDisplayIsActive(display), asleep: CGDisplayIsAsleep(display))
+                        active: Int(CGDisplayIsActive(display)), asleep: Int(CGDisplayIsAsleep(display)))
     }
 
-    static func evaluate(session: [String:Any]?, active: Int32, asleep: Int32) -> State {
+    static func evaluate(session: [String:Any]?, active: Int, asleep: Int) -> State {
         guard let session, let console = session[kCGSessionOnConsoleKey] as? Bool,
               let loggedIn = session[kCGSessionLoginDoneKey] as? Bool else { return .unknown }
         guard console && loggedIn else { return .inactive }
